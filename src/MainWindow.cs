@@ -470,6 +470,10 @@ namespace GhostCoach
                 _stChips.Children.Add(Chip("In AMS2: Options, System, Shared Memory: Project CARS 2 (restart AMS2 if this stays)", WarnB, Soft(WarnB)));
             }
             else if (s.Status.Length > 0) _stChips.Children.Add(Chip(s.Status, s.Status.StartsWith("Lap ignored") ? WarnB : DimB, Soft(DimB)));
+            // master switch: say so rather than look like it's waiting
+            if (!_ctl.InCar && !_cfg.GameOn(Game)) _stTitle.Text = "GhostCoach is switched off for " + Sims.Name(Game);
+            string offRunning = _ctl.RunningButOff;
+            if (offRunning != null) _stChips.Children.Add(Chip(Sims.Name(offRunning) + " is running, but GhostCoach is switched off for it", WarnB, Soft(WarnB)));
             if (_refText != null) _refText.Text = s.Ref == null ? "No reference loaded yet." : "Comparing with: " + s.RefLabel;
         }
 

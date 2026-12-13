@@ -92,6 +92,18 @@ namespace GhostCoach
         // tyre temperature window (°C, carcass), used by the tyre coaching in LMU and AC
         public double TyreWindowLo = 80, TyreWindowHi = 100;
 
+        // ---- master switch per game: games GhostCoach leaves alone (no telemetry, overlays, coaching, audio or reset keys) ----
+        public List<string> GamesOff = new List<string>();
+        public bool GameOn(string sim) { var off = GamesOff; return off == null || !off.Contains(sim); }
+        /// Replaces the list rather than changing it: the telemetry thread reads it while you click.
+        public void SetGameOn(string sim, bool on)
+        {
+            var l = new List<string>(GamesOff ?? new List<string>());
+            l.Remove(sim);
+            if (!on) l.Add(sim);
+            GamesOff = l;
+        }
+
         // ---- overlay layout per sim: positions, sizes and sections are kept separately for iRacing, LMU, AC... ----
         public string LayoutSim = Sims.IRacing;
         public Dictionary<string, OverlayProfile> Layouts = new Dictionary<string, OverlayProfile>();
@@ -393,6 +405,8 @@ namespace GhostCoach
         }
 
         readonly ITelemetrySource _src;
+        /// A game that's running but switched off in GhostCoach (its master switch), or null.
+        public string RunningButOff { get { var a = _src as AutoSimSource; return a != null ? a.OffRunning : null; } }
         Thread _thread;
         volatile bool _stop;
         int _fetchGen;
@@ -1179,7 +1193,7 @@ namespace GhostCoach
             RenderGuard.Log = ctl.Log;
             if (Config.LoadNote != null) ctl.Log(Config.LoadNote);
             var auto = src as AutoSimSource;
-            if (auto != null) auto.Log = ctl.Log;
+            if (auto != null) { auto.Log = ctl.Log; auto.Enabled = ctl.Cfg.GameOn; }
             // last line of defence: log UI errors instead of closing the app
             app.DispatcherUnhandledException += (s, e) =>
             {

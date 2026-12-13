@@ -16,6 +16,7 @@ namespace GhostCoach
 
         string EvoStatusText()
         {
+            if (!_cfg.GameOn(Sims.AcEvo)) return "GhostCoach is switched off for AC EVO (the switch next to the game buttons at the top): reset is off.";
             using (var p = EvoReset.Game())
             {
                 string why = EvoReset.Problem(p);
@@ -30,7 +31,7 @@ namespace GhostCoach
         {
             if ((DateTime.UtcNow - _evoCheck).TotalSeconds < 2) return;
             _evoCheck = DateTime.UtcNow;
-            bool want = EvoReset.Running();
+            bool want = _cfg.GameOn(Sims.AcEvo) && EvoReset.Running();
             if (want != _evoKeysOn) EvoKeys(want);
             if (_evoStatus != null && !_evoBusy && !want) _evoStatus.Text = EvoStatusText();
         }
@@ -68,6 +69,7 @@ namespace GhostCoach
         void EvoRun(Func<string> work, bool isSet)
         {
             if (_evoBusy) return;
+            if (!_cfg.GameOn(Sims.AcEvo)) { if (_evoStatus != null) _evoStatus.Text = EvoStatusText(); return; }
             _evoBusy = true;
             _evo.Log = s => Dispatcher.BeginInvoke(new Action(() => { _ctl.Log("EVO reset: " + s); if (_evoStatus != null) _evoStatus.Text = s; }));
             if (_evoStatus != null) _evoStatus.Text = "Working...";

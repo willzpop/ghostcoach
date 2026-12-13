@@ -18,7 +18,7 @@ namespace GhostCoach
             string old = Controller.TestDataRoot;
             Controller.TestDataRoot = root;
             Directory.CreateDirectory(root);
-            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); }
+            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); MasterSwitch(); }
             finally { Controller.TestDataRoot = old; }
             Console.WriteLine("Fixes selftest: " + (_fails == 0 ? "ok" : _fails + " failures"));
             return _fails;
@@ -66,9 +66,26 @@ namespace GhostCoach
                 Check(File.Exists(file) && Config.Load().FuelLeft == -500 && Config.LoadNote == null, "config: after that, its own config.json is used");
                 c = Config.Load(); c.Save(); c.Save();
                 Check(Directory.GetFiles(dir, "*.tmp").Length == 0, "config: no temporary files left behind");
+                c.SetGameOn(Sims.Lmu, false); c.Save();
+                c = Config.Load();
+                Check(!c.GameOn(Sims.Lmu) && c.GameOn(Sims.IRacing) && c.GameOn(Sims.AcEvo), "config: a game switched off stays off");
+                c.SetGameOn(Sims.Lmu, true);
+                Check(c.GameOn(Sims.Lmu) && c.GamesOff.Count == 0, "config: and back on");
             }
             catch (Exception ex) { Check(false, "config: " + ex.GetType().Name + ": " + ex.Message); }
             finally { Config.TestDir = old; }
+        }
+
+        /// A game switched off is never read: the source hands out "not connected" frames, and names a running game that's off.
+        static void MasterSwitch()
+        {
+            using (var src = new AutoSimSource { Enabled = sim => false })
+            {
+                var t = System.Diagnostics.Stopwatch.StartNew();
+                var f = src.Next();
+                Check(f != null && !f.Connected && f.Sim == Sims.IRacing && t.ElapsedMilliseconds >= 200, "master switch: nothing is read from a game that's off (and it doesn't spin)");
+                Check(src.OffRunning == Sims.RunningSims().FirstOrDefault(), "master switch: a running game that's off is named (" + (src.OffRunning ?? "none running") + ")");
+            }
         }
 
         /// The LMU reset moves the whole car as one rigid piece: offsets between bodies keep their length and turn with the car.

@@ -8,7 +8,7 @@ lap delta and sector times, fuel, tyres, setups, reminders, telemetry analysis, 
 
 ## Supported games
 
-GhostCoach notices which game is running and switches to it. Each game keeps its own settings and overlay layout; the game picker at the top of the main window shows the settings of one game at a time. All telemetry is read only (the active reset is the one exception, see below).
+GhostCoach notices which game is running and switches to it. Each game keeps its own settings and overlay layout; the game picker at the top of the main window shows the settings of one game at a time. Next to the game buttons, each game has a master switch: switched off, GhostCoach leaves that game alone (no telemetry is read, so no overlays, coaching, sounds or reminders, and its reset keys stay free). All telemetry is read only (the active reset is the one exception, see below).
 
 | | iRacing | LMU | AC | AC EVO | AMS2 |
 |---|:-:|:-:|:-:|:-:|:-:|

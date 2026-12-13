@@ -21,6 +21,7 @@ namespace GhostCoach
 
         string LmuStatusText()
         {
+            if (!_cfg.GameOn(Sims.Lmu)) return "GhostCoach is switched off for LMU (the switch next to the game buttons at the top): reset is off.";
             if (!LmuReset.GameRunning()) return "LMU isn't running.";
             if (LmuReset.AntiCheatRunning()) return "LMU is running with Easy Anti-Cheat: reset is off. Quit LMU and use Start LMU offline.";
             return _lmu.Saved == null ? "LMU is running without anti-cheat. No reset point set yet."
@@ -33,7 +34,7 @@ namespace GhostCoach
             if (!LmuResetReady) return;
             if ((DateTime.UtcNow - _lmuCheck).TotalSeconds < 2) return;
             _lmuCheck = DateTime.UtcNow;
-            bool want = LmuReset.GameRunning() && !LmuReset.AntiCheatRunning();
+            bool want = _cfg.GameOn(Sims.Lmu) && LmuReset.GameRunning() && !LmuReset.AntiCheatRunning();
             if (want != _lmuKeysOn) LmuKeys(want);
             if (_lmuStatus != null && !_lmuBusy && !want) _lmuStatus.Text = LmuStatusText();
         }
@@ -54,6 +55,7 @@ namespace GhostCoach
         void LmuRun(Func<string> work, bool isSet)
         {
             if (_lmuBusy || !LmuResetReady) return;
+            if (!_cfg.GameOn(Sims.Lmu)) { if (_lmuStatus != null) _lmuStatus.Text = LmuStatusText(); return; }
             _lmuBusy = true;
             _lmu.Log = s => Dispatcher.BeginInvoke(new Action(() => _ctl.Log(s)));
             if (_lmuStatus != null) _lmuStatus.Text = "Working...";
@@ -179,6 +181,7 @@ namespace GhostCoach
         void LmuTyreRun(Func<string> work, bool watch)
         {
             if (_lmuBusy) { _lmuTyreStatus.Text = "Busy with a reset; try again."; return; }
+            if (!_cfg.GameOn(Sims.Lmu)) { _lmuTyreStatus.Text = "GhostCoach is switched off for LMU."; return; }
             _lmuBusy = true;
             _lmu.Log = s => Dispatcher.BeginInvoke(new Action(() => _ctl.Log(s)));
             _lmuTyreStatus.Text = "Working...";

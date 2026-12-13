@@ -91,16 +91,36 @@ namespace GhostCoach
             foreach (var sim in Sims.All)
             {
                 string s = sim;
-                var b = Btn(Sims.Name(s), () => PickGame(s), s == Game);
+                var b = Btn(Sims.Name(s) + (_cfg.GameOn(s) ? "" : "  (off)"), () => PickGame(s), s == Game);
                 b.Margin = new Thickness(0, 0, 6, 0);
-                if (s != Game) b.Opacity = 0.75;
+                if (s != Game) b.Opacity = _cfg.GameOn(s) ? 0.75 : 0.45;
                 _gamePicker.Children.Add(b);
             }
+            // the master switch for the picked game
+            string g = Game;
+            var on = new CheckBox { Content = "GhostCoach on in " + Sims.Short(g), IsChecked = _cfg.GameOn(g), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0),
+                ToolTip = "Off: GhostCoach leaves " + Sims.Name(g) + " alone. No telemetry is read, so no overlays, coaching, sounds or reminders, and its reset keys aren't taken." };
+            on.Checked += (o, e) => SetGameOn(g, true);
+            on.Unchecked += (o, e) => SetGameOn(g, false);
+            _gamePicker.Children.Add(on);
             var ctx = _ctl.Coach.Ctx;
             bool live = _ctl.InCar && ctx != null;
-            _gameNote.Text = "Every page below shows and saves the settings for " + Sims.Name(Game) + " only." +
-                (live && ctx.Sim != Game ? "  You're driving " + ctx.SimName + ", which uses its own settings." : "");
-            _gameNote.Foreground = DimB;
+            _gameNote.Text = !_cfg.GameOn(g)
+                ? "GhostCoach is switched off for " + Sims.Name(g) + ": it doesn't read the game, so no overlays, coaching, sounds or reminders, and its reset keys stay free." +
+                  (g == Sims.Ac ? " (The GhostCoach Active Reset app inside AC is part of AC and keeps working.)" : "") + " Settings below can still be changed."
+                : "Every page below shows and saves the settings for " + Sims.Name(g) + " only." +
+                  (live && ctx.Sim != g ? "  You're driving " + ctx.SimName + ", which uses its own settings." : "");
+            _gameNote.Foreground = _cfg.GameOn(g) ? DimB : WarnB;
+        }
+
+        void SetGameOn(string sim, bool on)
+        {
+            if (_cfg.GameOn(sim) == on) return;
+            _cfg.SetGameOn(sim, on);
+            _cfg.Save();
+            _ctl.Log("GhostCoach switched " + (on ? "on" : "off") + " for " + Sims.Name(sim) + ".");
+            // the switch rebuilds the row it sits in: after this click has finished
+            Dispatcher.BeginInvoke(new Action(() => { RefreshGamePicker(); UpdateOverlays(); }));
         }
 
         void PickGame(string sim)

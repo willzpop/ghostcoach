@@ -71,13 +71,17 @@ namespace GhostCoach
         /// AC EVO is found by its process, or else by its shared memory only while that memory is still changing:
         /// other apps (wheel software, telemetry tools) keep the maps alive after the game quits, so a map that
         /// merely exists does not mean the game is running.
-        public static string DetectRunning()
+        public static string DetectRunning() { return RunningSims().FirstOrDefault() ?? IRacing; }
+
+        /// The sims other than iRacing that are running, in the order GhostCoach prefers them (iRacing is what's left).
+        public static List<string> RunningSims()
         {
-            if (Running("Le Mans Ultimate")) return Lmu;
-            if (Running("AssettoCorsaEVO") || MapLive(AcEvoSource.PhysName)) return AcEvo;
-            if (Running("AMS2AVX") || Running("AMS2")) return Ams2;
-            if (Running("acs") || Running("acs_x86")) return Ac;
-            return IRacing;
+            var r = new List<string>();
+            if (Running("Le Mans Ultimate")) r.Add(Lmu);
+            if (Running("AssettoCorsaEVO") || MapLive(AcEvoSource.PhysName)) r.Add(AcEvo);
+            if (Running("AMS2AVX") || Running("AMS2")) r.Add(Ams2);
+            if (Running("acs") || Running("acs_x86")) r.Add(Ac);
+            return r;
         }
 
         static readonly Dictionary<string, int> _mapLast = new Dictionary<string, int>();
@@ -227,6 +231,10 @@ namespace GhostCoach
         DateTime _nextScan = DateTime.MinValue;
         bool _switched;
         public Action<string> Log = delegate { };
+        /// The master switch per game: a game switched off is never read.
+        public Func<string, bool> Enabled = s => true;
+        /// A game that's running but switched off, or null (for the status line).
+        public string OffRunning { get; private set; }
 
         public string ActiveSim { get { return _sim; } }
 
@@ -235,7 +243,9 @@ namespace GhostCoach
             if (DateTime.UtcNow >= _nextScan)
             {
                 _nextScan = DateTime.UtcNow.AddSeconds(2);
-                string s = Sims.DetectRunning();
+                var running = Sims.RunningSims();
+                string s = running.FirstOrDefault(x => Enabled(x)) ?? Sims.IRacing;
+                OffRunning = running.FirstOrDefault(x => !Enabled(x));
                 if (s != _sim)
                 {
                     Log("Sim detected: " + Sims.Name(s));
@@ -247,6 +257,7 @@ namespace GhostCoach
                 }
             }
             if (_switched) { _switched = false; return new Frame { Connected = false, Sim = _sim }; }
+            if (!Enabled(_sim)) { Thread.Sleep(250); return new Frame { Connected = false, Sim = _sim }; }    // switched off: nothing is read
             Frame f = _sim == Sims.Lmu ? _lmu.Next() : _sim == Sims.Ac ? _ac.Next() : _sim == Sims.AcEvo ? _evo.Next() : _sim == Sims.Ams2 ? _ams2.Next() : _ir.Next();
             if (f != null) f.Sim = _sim;
             return f;
