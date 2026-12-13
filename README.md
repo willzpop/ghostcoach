@@ -127,7 +127,7 @@ All off by default:
 
 ## Setup
 
-1. Build it. This uses the C# compiler that ships with Windows, so there's nothing to install:
+1. Use the ready-built `GhostCoach.exe` in the repository, or build it yourself. Building uses the C# compiler that ships with Windows, so there's nothing to install:
    ```
    powershell -ExecutionPolicy Bypass -File build.ps1
    ```

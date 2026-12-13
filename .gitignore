@@ -1,5 +1,4 @@
-# build output and the DuckDB runtime (download it, see README)
-GhostCoach.exe
+# build output and the DuckDB runtime (download it, see README); GhostCoach.exe itself is kept in the repo, ready to run
 *.pdb
 duckdb.dll
 *.log
