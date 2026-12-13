@@ -619,11 +619,15 @@ namespace GhostCoach
             var sc = Card("Sector times", "Your all-time best of each sector, your best lap's sectors and the optimal lap (all best sectors added up), kept per car and track, separately for wet and dry. " +
                 (Game == Sims.Lmu ? "Sectors are the game's own three." :
                  "Sectors follow iRacing's sector lines for the track when GhostCoach knows them (from your iRacing sessions and telemetry files, plus Monza, Spa, Suzuka and Snetterton built in), " +
-                 (Game == Sims.AcEvo ? "otherwise the lap is split into three equal parts." : "otherwise the game's own sectors.")));
+                 (Game == Sims.AcEvo ? "otherwise the lap is split into three equal parts." : "otherwise the game's own sectors.")) +
+                " You can set your own sector lines for any track with Edit sector lines.");
             _sectorCard = sc;
+            _sectorLinesInfo = new TextBlock { Foreground = DimB, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
+            Body(sc).Children.Add(_sectorLinesInfo);
             _sectorRows = new StackPanel();
             Body(sc).Children.Add(_sectorRows);
             var sr = Row();
+            sr.Children.Add(Btn("Edit sector lines", OpenSectorEditor, true));
             var reset = Btn("Reset sector bests", () =>
             {
                 if (MessageBox.Show(this, "Forget your all-time sector bests and best lap for this car and track? Your recorded laps aren't touched.", "GhostCoach",
@@ -633,6 +637,16 @@ namespace GhostCoach
             Body(sc).Children.Add(sr);
             var page = new List<UIElement>();
             if (SectorTimer.Supported(Game)) page.Add(sc);
+            else
+            {
+                // iRacing shows its own sector times; GhostCoach's lines only drive the optimal-lap delta there
+                var il = Card("Sector lines", "iRacing shows its own sector times. GhostCoach times sectors too, for the delta to your optimal lap (your best sectors), " +
+                    "using iRacing's sector lines unless you set your own here.");
+                var ir = Row();
+                ir.Children.Add(Btn("Edit sector lines", OpenSectorEditor, true));
+                Body(il).Children.Add(ir);
+                page.Add(il);
+            }
             page.Add(c);
             if (Sims.HasIbt(Game)) page.Add(ib);     // .ibt files are iRacing's
             return page.ToArray();
@@ -640,6 +654,20 @@ namespace GhostCoach
 
         Border _sectorCard;
         StackPanel _sectorRows;
+        TextBlock _sectorLinesInfo;
+        SectorEditorWindow _sectorEditor;
+
+        void OpenSectorEditor()
+        {
+            if (_sectorEditor != null && _sectorEditor.IsLoaded) { _sectorEditor.Activate(); return; }
+            try
+            {
+                _sectorEditor = new SectorEditorWindow(_ctl, Game) { Owner = this };
+                _sectorEditor.Closed += (o, e) => { _sectorEditor = null; RefreshSectors(); };
+                _sectorEditor.Show();
+            }
+            catch (Exception ex) { _ctl.Log("Could not open the sector editor: " + ex.Message); }
+        }
 
         // ---------------- Active reset ----------------
         UIElement BuildActiveResetCard()
@@ -685,6 +713,9 @@ namespace GhostCoach
             _sectorRows.Children.Clear();
             var ctx = _ctl.Coach.Ctx;
             var s = _ctl.Sectors.State;
+            if (_sectorLinesInfo != null)
+                _sectorLinesInfo.Text = ctx == null || ctx.Sim != Game || s.Count == 0 ? "" :
+                    "Sector lines: " + (s.Custom ? "your own" : s.IRacingLines ? "iRacing's" : s.Equal ? "three equal parts" : "the game's own") + ", " + s.Count + " sectors.";
             if (ctx == null || ctx.Sim != Game || s.Count == 0 || s.AllBest.Length == 0)
             {
                 _sectorRows.Children.Add(new TextBlock { Text = "Drive a car and track to record its sector times.", Foreground = DimB });

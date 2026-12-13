@@ -145,6 +145,8 @@ namespace GhostCoach
             list.Add(what);
             if (g == Sims.IRacing) list.Add(BuildConditionsCard());
             if (g == Sims.Ac) { list.Add(BuildActiveResetCard()); list.Add(BuildModBackupCard()); }
+            if (g == Sims.Lmu) list.Add(LmuSessionCard());   // practice session setup through LMU's menu (MainWindowLmuSession.cs)
+            if (g == Sims.AcEvo) list.Add(EvoSpanCard());   // stretch the borderless window over all screens (MainWindowEvoSpan.cs)
             if (g == Sims.Lmu || g == Sims.AcEvo || g == Sims.Ams2) list.Add(NoActiveResetCard(g));
             return list.ToArray();
         }

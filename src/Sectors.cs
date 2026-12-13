@@ -51,6 +51,7 @@ namespace GhostCoach
         public string Note = "";
         public bool Equal;                      // sectors are equal thirds (the sim reports none)
         public bool IRacingLines;               // iRacing's sector lines for this track
+        public bool Custom;                     // your own sector lines for this track (sector editor)
         public bool Wet;                        // bests for wet conditions are in use
         public double OptimalDelta = double.NaN;// live: this lap so far vs the optimal lap (your best sectors), in these conditions
         public double SessionOptimalDelta = double.NaN;   // live: vs this session's best sectors
@@ -89,7 +90,12 @@ namespace GhostCoach
         string _key = "", _file;
         SectorRecord _rec;
         int _count;
-        bool _equal, _fixed;         // _fixed = iRacing's sector lines
+        bool _equal, _fixed;         // _fixed = iRacing's sector lines, or your own
+        bool _custom;                // your own sector lines (CustomSectors)
+        /// Where the car is now (lap fraction, NaN when not on track) and on which track (SessionContext.TrackKey), for the sector editor.
+        public volatile string LiveTrackKey = "";
+        double _livePct = double.NaN;
+        public double LivePct { get { return _livePct; } }
         bool _wet, _wantWet;         // bests are kept apart for wet and dry
         string _dir;
         const int ShapeN = 40;
@@ -119,7 +125,9 @@ namespace GhostCoach
 
         public void Process(Frame f, SessionContext ctx)
         {
-            if (ctx == null || !f.Connected || !Times(ctx.Sim)) { if (State.Active) Publish(false, ""); _prevPct = -1; return; }
+            if (ctx == null || !f.Connected || !Times(ctx.Sim)) { if (State.Active) Publish(false, ""); _prevPct = -1; _livePct = double.NaN; return; }
+            LiveTrackKey = ctx.TrackKey;
+            _livePct = f.OnTrack ? f.Pct : double.NaN;
             int simCount = f.SectorCount >= 2 && f.SectorIndex >= 0 ? f.SectorCount : 0;
             if (ctx.Key != _key || (!_fixed && simCount > 0 && (simCount != _count || _equal))) Load(ctx, simCount);
             // wet or dry bests (with some hysteresis); switched at the start of a lap
@@ -317,7 +325,9 @@ namespace GhostCoach
         void Load(SessionContext ctx, int simCount)
         {
             _key = ctx.Key;
-            var ir = IRacingSectors.ForSession(ctx);
+            var custom = CustomSectors.Get(ctx);
+            var ir = custom ?? IRacingSectors.ForSession(ctx);
+            _custom = custom != null;
             _fixed = ir != null;
             _equal = !_fixed && simCount == 0;
             _count = _fixed ? ir.Length + 1 : simCount > 0 ? simCount : 3;
@@ -334,7 +344,8 @@ namespace GhostCoach
         /// The saved bests for the current conditions (wet / dry), and the sector lines saved with them.
         void LoadRecord()
         {
-            _file = Path.Combine(_dir, _wet ? "sectors_wet.json" : "sectors.json");
+            // your own sector lines keep their bests apart, so the default lines' bests are still there after a reset to default
+            _file = Path.Combine(_dir, (_custom ? "sectors_custom" : "sectors") + (_wet ? "_wet.json" : ".json"));
             _rec = null;
             try { if (File.Exists(_file)) _rec = new JavaScriptSerializer().Deserialize<SectorRecord>(File.ReadAllText(_file)); }
             catch (Exception ex) { Log("Could not read saved sector times: " + ex.Message); }
@@ -346,7 +357,7 @@ namespace GhostCoach
             }
             if (_rec == null || _rec.Count != _count)
             {
-                if (_rec != null) Log("Sector layout changed for this track (" + _rec.Count + " to " + _count + " sectors" + (_fixed ? ", iRacing's sector lines" : "") + "): starting fresh sector bests.");
+                if (_rec != null) Log("Sector layout changed for this track (" + _rec.Count + " to " + _count + " sectors" + (_custom ? ", your own sector lines" : _fixed ? ", iRacing's sector lines" : "") + "): starting fresh sector bests.");
                 _rec = new SectorRecord { Count = _count };
             }
             while (_rec.Best.Count < _count) _rec.Best.Add(0);
@@ -452,6 +463,39 @@ namespace GhostCoach
             Changed();
         }
 
+        /// Picks up changed sector lines (the sector editor saved or reset them) at the next telemetry frame.
+        public void Reload() { _key = ""; }
+
+        /// The sector lines GhostCoach uses for a track without your own lines: iRacing's (when known), else the sim's own as
+        /// learned from your laps there (any car), else null. `source` says which, or why there are none.
+        public static double[] DefaultLines(SessionContext ctx, out string source)
+        {
+            source = "";
+            if (ctx == null) return null;
+            var ir = IRacingSectors.ForSession(ctx);
+            if (ir != null) { source = ctx.IsIRacing ? "iRacing's sector lines" : "iRacing's sector lines for this track"; return ir; }
+            if (ctx.IsIRacing) { source = "iRacing's sector lines aren't known yet: drive the track once in iRacing"; return null; }
+            if (ctx.Sim == Sims.AcEvo) { source = "AC EVO shares no sector lines, so the lap is split in three equal parts"; return new[] { 1 / 3.0, 2 / 3.0 }; }
+            // the sim's own lines, learned while you drove (saved with the sector bests of each car)
+            try
+            {
+                string simDir = Path.Combine(Controller.DataRoot, "history", Sims.Folder(ctx.Sim));
+                if (Directory.Exists(simDir))
+                    foreach (var car in new DirectoryInfo(simDir).GetDirectories().OrderByDescending(d => d.LastWriteTimeUtc))
+                    {
+                        string f = Path.Combine(car.FullName, Sims.SafeName(ctx.TrackDir), "sectors.json");
+                        if (!File.Exists(f)) continue;
+                        var r = new JavaScriptSerializer().Deserialize<SectorRecord>(File.ReadAllText(f));
+                        if (r == null || r.Count < 2 || r.Bounds.Count != r.Count - 1 || r.Bounds.Any(b => b <= 0 || b >= 1)) continue;
+                        source = Sims.Name(ctx.Sim) + "'s own " + r.Count + " sectors";
+                        return r.Bounds.ToArray();
+                    }
+            }
+            catch { }
+            source = Sims.Name(ctx.Sim) + "'s own sectors aren't learned yet: drive one lap here, or set your own";
+            return null;
+        }
+
         /// Forget the all-time sector bests and best lap for this car/track (the sector lines are kept).
         public void ResetBests()
         {
@@ -468,7 +512,7 @@ namespace GhostCoach
 
         SectorState Build(bool active, string note)
         {
-            var s = new SectorState { Active = active, Note = note, Count = _count, Equal = _equal, IRacingLines = _fixed, Wet = _wet };
+            var s = new SectorState { Active = active, Note = note, Count = _count, Equal = _equal, IRacingLines = _fixed && !_custom, Custom = _custom, Wet = _wet };
             if (_rec == null) { s.Active = false; return s; }
             s.CurIdx = _cur;
             s.Cur = _times != null ? (double[])_times.Clone() : new double[0];

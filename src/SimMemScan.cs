@@ -112,6 +112,8 @@ namespace GhostCoach
             ITelemetrySource src = game == "evo" ? (ITelemetrySource)new AcEvoSource() : new Ams2Source();
             Process p = names.SelectMany(n => Process.GetProcessesByName(n)).FirstOrDefault();
             if (p == null) { Console.WriteLine("Game not running."); return 1; }
+            if (game == "evo" && args.Length > 2 && args[2] == "watch") return EvoWatch.Run(p, args);
+            if (game == "evo" && args.Length > 2 && args[2] == "suspfix") { Console.WriteLine(EvoReset.RepairSuspensionNow()); return 0; }
             Console.Out.Flush(); var pos = Pos(src); _last = pos;
             if (pos == null) { Console.WriteLine("No telemetry position (are you on track, shared memory on?)."); return 1; }
             IntPtr h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, false, p.Id);

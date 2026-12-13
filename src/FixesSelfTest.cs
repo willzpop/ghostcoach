@@ -1,6 +1,7 @@
 // Selftest for: the pit limiter reminder around pit exit, corner verdicts that include the following straight,
 // and sector timing (bests, optimal lap, clean / not clean sectors, learned sector lines).
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -18,7 +19,7 @@ namespace GhostCoach
             string old = Controller.TestDataRoot;
             Controller.TestDataRoot = root;
             Directory.CreateDirectory(root);
-            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); MasterSwitch(); }
+            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); SectorsCustom(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); MasterSwitch(); LmuSessionRoutes(); LmuSessionLaunch(); ThemeParses(); }
             finally { Controller.TestDataRoot = old; }
             Console.WriteLine("Fixes selftest: " + (_fails == 0 ? "ok" : _fails + " failures"));
             return _fails;
@@ -86,6 +87,168 @@ namespace GhostCoach
                 Check(f != null && !f.Connected && f.Sim == Sims.IRacing && t.ElapsedMilliseconds >= 200, "master switch: nothing is read from a game that's off (and it doesn't spin)");
                 Check(src.OffRunning == Sims.RunningSims().FirstOrDefault(), "master switch: a running game that's off is named (" + (src.OffRunning ?? "none running") + ")");
             }
+        }
+
+        // LMU's menu bundle shapes (LMU 1.5): constants, the shared module's prefix and settings helper, and the named helpers.
+        const string LmuMenuFixture = @"import { h as hooks, m as restServiceUrl, O as getSettings } from ""./main-Ab12.js"";
+const navigationRestUrl = `/navigation/`;
+const sessionsRestUrl = `${restServiceUrl}sessions/`;
+const garageRestUrl = `${restServiceUrl}garage/`;
+const raceRestUrl = `${restServiceUrl}race/`;
+function getState(config = void 0) {
+  return getJson(`${navigationRestUrl}state`, config);
+}
+function navToMainMenu() {
+  return postJson(`${navigationRestUrl}action/NAV_TO_MAIN_MENU`, null);
+}
+function navBackToEvent() {
+  return postJson(`${navigationRestUrl}action/NAV_BACK_TO_EVENT`, null);
+}
+function getSessionSetup() {
+  return getJson(`${garageRestUrl}UIScreen/SessionSetup`).then(
+    (sessionSetup) => sessionSetup && toSessionSetup(sessionSetup)
+  );
+}
+function postCar(id2, customLivery) {
+  const body2 = {
+    id: id2,
+    paintBlobID: customLivery == null ? void 0 : customLivery.paintBlobID,
+    teamName: customLivery == null ? void 0 : customLivery.teamName,
+    vehicleNumber: customLivery == null ? void 0 : customLivery.vehicleNumber
+  };
+  return postText(`${garageRestUrl}SetCurrentVehicle`, JSON.stringify(body2));
+}
+function getSessionSettings() {
+  return getJson(`${sessionsRestUrl}`);
+}
+function postSessionSetting(sessionSetting, stepValue) {
+  return postJsonAndGetJson(`${sessionsRestUrl}settings`, {
+    sessionSetting,
+    value: stepValue
+  });
+}
+function requestPreset() {
+  return __async(this, null, function* () {
+    const response = yield postJson(
+      `${sessionsRestUrl}SessionPresets/requestPreset`,
+      null
+    );
+    return response.json();
+  });
+}
+function applyPreset(preset) {
+  return postJson(`${sessionsRestUrl}SessionPresets/applyPreset`, preset);
+}
+function getSessionAmounts() {
+  return getJson(`${sessionsRestUrl}amount`);
+}
+function postSessionAmount(sessionType, amount) {
+  return postJson(
+    `${sessionsRestUrl}${sessionType.toLowerCase()}/sessions`,
+    amount
+  );
+}
+function getWeatherSettings() {
+  return getJson(`${sessionsRestUrl}weather`);
+}
+function getAllVehicles() {
+  return getJson(`${sessionsRestUrl}getAllVehicles`).then(
+    toGameCars
+  );
+}
+function postTrack(id2) {
+  return postText(`${raceRestUrl}track`, id2);
+}
+function getGrid(saveJson) {
+  return postJsonAndGetJson(
+    `${sessionsRestUrl}Championship/getGrid`,
+    saveJson
+  );
+}
+function refreshSetups() {
+  return postJson(`${garageRestUrl}refreshsetups`, null);
+}
+function generateSaveFileFromSessionPreset(preset) {
+  const response = postJson(
+    `${sessionsRestUrl}SaveLoad/generateSaveFileFromSessionPreset`,
+    preset
+  );
+  return response.json();
+}
+function loadSaveFile(saveJson) {
+  return postJson(`${sessionsRestUrl}SaveLoad/loadGame`, saveJson);
+}
+function getSessionGameState() {
+  return __async(this, null, function* () {
+    return yield getJson(`${sessionsRestUrl}GetGameState`);
+  });
+}
+";
+        const string LmuSharedFixture = @"const restServiceUrl = ""/rest/"";
+const optionsRestUrl = `${restServiceUrl}options/`;
+function getSettings() {
+  return getJson(`${optionsRestUrl}settings`);
+}
+export { restServiceUrl as m, getSettings as O, hooks as h };
+";
+
+        static void ThemeParses()
+        {
+            try { var d = Theme.Parse(); Check(d.Contains(typeof(System.Windows.Controls.ComboBox)), "theme: drop-down lists are styled"); }
+            catch (Exception e) { Check(false, "theme: the XAML parses: " + e.Message); }
+        }
+
+        /// The menu routes come out of LMU's helper shapes, and anything changed or doubled refuses instead of guessing.
+        static void LmuSessionRoutes()
+        {
+            var r = LmuApiRoutes.Parse(LmuMenuFixture, 6397, LmuSharedFixture);
+            Check(r.Resolve("GET", "/rest/sessions") == "http://127.0.0.1:6397/rest/sessions", "LMU session: the settings route comes from the shared prefix");
+            Check(r.Resolve("POST", "/rest/sessions/practice/sessions") == "http://127.0.0.1:6397/rest/sessions/practice/sessions", "LMU session: the session amount route takes the session type");
+            Check(r.Resolve("GET", "/rest/options/settings") == "http://127.0.0.1:6397/rest/options/settings", "LMU session: the settings helper from the shared module");
+            Check(r.Resolve("GET", "/rest/race/track") == "http://127.0.0.1:6397/rest/race/track", "LMU session: the track catalog uses the selection's route");
+            Check(r.Resolve("POST", "/navigation/action/NAV_TO_MAIN_MENU") == "http://127.0.0.1:6397/navigation/action/NAV_TO_MAIN_MENU", "LMU session: navigation routes");
+            Func<string, string, bool> refuses = (src, shared) => { try { LmuApiRoutes.Parse(src, 6397, shared); return false; } catch (LmuSessionRefused) { return true; } };
+            Check(refuses(LmuMenuFixture.Replace("SessionPresets/applyPreset`, preset", "SessionPresets/applyPreset`, { preset }"), LmuSharedFixture), "LMU session: a changed payload refuses");
+            Check(refuses(LmuMenuFixture + "function getSessionAmounts() { return getJson(`/x`); }", LmuSharedFixture), "LMU session: a doubled helper refuses");
+            Check(refuses(LmuMenuFixture.Replace("function refreshSetups()", "function refreshSetupsNow()"), LmuSharedFixture), "LMU session: a missing helper refuses");
+            Check(refuses(LmuMenuFixture, LmuSharedFixture.Replace("restServiceUrl as m", "restServiceUrl as q")), "LMU session: a changed shared binding refuses");
+            Check(refuses(LmuMenuFixture.Replace("teamName: customLivery", "team: customLivery"), LmuSharedFixture), "LMU session: a changed car payload refuses");
+            bool bad = false; try { r.Resolve("GET", "/rest/sessions/SessionPresets/applyPreset"); } catch (LmuSessionRefused) { bad = true; }
+            Check(bad, "LMU session: a write route can't be read with GET");
+            // the installed LMU, when there is one (read only)
+            if (LmuReset.GameDir() != null)
+            {
+                try
+                {
+                    var live = LmuApiRoutes.LoadInstalled();
+                    Check(live.Resolve("POST", "/rest/sessions/SaveLoad/loadGame").EndsWith("/rest/sessions/SaveLoad/loadGame"), "LMU session: the installed menu's routes");
+                }
+                catch (LmuSessionRefused e) { Check(false, "LMU session: the installed menu: " + e.Message); }
+            }
+        }
+
+        /// The launch preset asks for the AI count and passes only the player plus that many AI.
+        static void LmuSessionLaunch()
+        {
+            Func<int, Dictionary<string, object>> setup = n => new Dictionary<string, object>
+            {
+                { "settings", new Dictionary<string, object> { { LmuSession.OpponentsKey, new Dictionary<string, object> { { "currentValue", n } } } } },
+                { "selection", new Dictionary<string, object> { { "selectedCar", new Dictionary<string, object> { { "id", "ME" } } } } },
+            };
+            Func<Dictionary<string, object>> preset = () => new Dictionary<string, object>
+            {
+                { "Player", new Dictionary<string, object> { { "Game Options", new Dictionary<string, object> { { "Opponents", 9 }, { "Race Length", 0.0138888888888889m } } } } },
+                { "Grid", new object[] { "A", "ME", "B", "C" } },
+            };
+            var p = preset();
+            var two = LmuSession.LaunchPreset(p, setup(2));
+            Check(LmuSession.Same(LmuSession.At(two, "Grid"), new object[] { "ME", "A", "B" }), "LMU session: the grid is the player plus the asked-for AI");
+            Check(LmuSession.Same(LmuSession.At(LmuSession.At(two, "Player"), "Game Options"), new Dictionary<string, object> { { "Opponents", 2 }, { "Race Length", 0.0138888888888889 } }), "LMU session: Opponents set, other options kept");
+            Check(LmuSession.Same(p, preset()), "LMU session: the preset read from LMU isn't changed");
+            Check(((object[])LmuSession.At(LmuSession.LaunchPreset(preset(), setup(0)), "Grid")).Length == 0, "LMU session: no AI loads the player alone");
+            bool refused = false; try { LmuSession.LaunchPreset(preset(), setup(4)); } catch (LmuSessionRefused) { refused = true; }
+            Check(refused, "LMU session: more AI than the grid has refuses");
+            Check(LmuSession.Same(20, 20.0m) && !LmuSession.Same("20", 20) && !LmuSession.Same(new object[] { 1 }, new object[] { 1, 2 }), "LMU session: setups compare numbers by value");
         }
 
         /// The LMU reset moves the whole car as one rigid piece: offsets between bodies keep their length and turn with the car.
@@ -415,6 +578,44 @@ namespace GhostCoach
             // reset
             st2.ResetBests();
             Check(double.IsNaN(st2.State.AllBestLap) && double.IsNaN(st2.State.Optimal), "reset sector bests");
+        }
+
+        /// Your own sector lines (sector editor): saved per game and track, used instead of the sim's, with their own bests; reset goes back.
+        static void SectorsCustom()
+        {
+            var c = CustomSectors.Clean(new[] { 0.7, 0.3, 0.3015, 1.2, -0.1, 0.0 });
+            Check(c != null && c.Length == 2 && c[0] == 0.3 && c[1] == 0.7, "custom lines: sorted, merged, inside the lap");
+            Check(CustomSectors.Clean(new double[0]) == null, "custom lines: none left is null");
+            var ctx = new SessionContext { Sim = Sims.Ac, CarPath = "custom car", TrackDir = "custom track", TrackLengthM = 4000 };
+            CustomSectors.Reset(ctx);
+            Check(CustomSectors.Get(ctx) == null, "no custom lines at first");
+            CustomSectors.Save(ctx, new[] { 0.5 });
+            var g = CustomSectors.Get(ctx);
+            Check(g != null && g.Length == 1 && Math.Abs(g[0] - 0.5) < 1e-9 && File.Exists(CustomSectors.FileFor(ctx)) && CustomSectors.FileFor(ctx).Contains("sim-ac-custom track"),
+                "custom lines saved per game and track: " + CustomSectors.FileFor(ctx));
+            Check(CustomSectors.Get(new SessionContext { Sim = Sims.Lmu, CarPath = "x", TrackDir = "custom track" }) == null, "custom lines are per game");
+            var st = new SectorTimer();
+            var d = new Driver { SimSectors = 3, Pct = 0.95 };
+            DriveLap(st, ctx, d, 40, 40, 40);
+            DriveLap(st, ctx, d, 40, 40, 40);
+            var s = st.State;
+            Check(s.Custom && !s.IRacingLines && s.Count == 2 && s.Last.Length == 2 && Math.Abs(s.Last[0] - 50) < 0.05 && Math.Abs(s.Last[1] - 50) < 0.05,
+                "timed on your own line at 50 %: " + string.Join(", ", s.Last.Select(x => x.ToString("0.00", CultureInfo.InvariantCulture))));
+            Check(Math.Abs(s.Optimal - 100) < 0.1, "optimal lap with your own lines");
+            // back to the default: the sim's 3 sectors, and your own lines' bests kept apart
+            CustomSectors.Reset(ctx);
+            st.Reload();
+            DriveLap(st, ctx, d, 40, 40, 40);
+            DriveLap(st, ctx, d, 40, 40, 40);
+            s = st.State;
+            Check(!s.Custom && s.Count == 3 && Math.Abs(s.Last[0] - 30) < 0.05, "reset to default: the game's 3 sectors again");
+            string hist = ctx.ComboDir(Controller.DataRoot, "history");
+            Check(File.Exists(Path.Combine(hist, "sectors_custom.json")) && File.Exists(Path.Combine(hist, "sectors.json")), "own lines keep their own sector bests");
+            string src;
+            var def = SectorTimer.DefaultLines(ctx, out src);
+            Check(def != null && def.Length == 2 && Math.Abs(def[0] - 0.3) < 0.01 && src.Contains("own 3 sectors"), "default lines: the game's own, learned: " + src);
+            var evo = SectorTimer.DefaultLines(new SessionContext { Sim = Sims.AcEvo, CarPath = "c", TrackDir = "nowhere" }, out src);
+            Check(evo != null && evo.Length == 2 && src.Contains("equal"), "AC EVO default: equal thirds");
         }
 
         static void SectorsEvo()

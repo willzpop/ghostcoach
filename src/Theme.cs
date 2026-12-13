@@ -246,7 +246,50 @@ namespace GhostCoach
       </Setter.Value>
     </Setter>
   </Style>
+  <!-- Drop-down lists -->
+  <Style x:Key='ComboToggle' TargetType='ToggleButton'>
+    <Setter Property='Focusable' Value='False'/>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ToggleButton'>
+      <Border x:Name='b' Background='#11141A' BorderBrush='#2A2F3A' BorderThickness='1' CornerRadius='8'>
+        <Path HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,0,11,0' Data='M0,0 L4,4 L8,0' Stroke='#9AA3AF' StrokeThickness='1.5'/>
+      </Border>
+      <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='BorderBrush' Value='#4A5263'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType='ComboBoxItem'>
+    <Setter Property='Foreground' Value='#E8ECF1'/>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBoxItem'>
+      <Border x:Name='b' Background='Transparent' Padding='10,5'><ContentPresenter/></Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property='IsHighlighted' Value='True'><Setter TargetName='b' Property='Background' Value='#252A34'/></Trigger>
+        <Trigger Property='IsSelected' Value='True'><Setter TargetName='b' Property='Background' Value='#1F2B45'/></Trigger>
+        <Trigger Property='IsEnabled' Value='False'><Setter TargetName='b' Property='Opacity' Value='0.4'/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType='ComboBox'>
+    <Setter Property='Foreground' Value='#E8ECF1'/>
+    <Setter Property='MinHeight' Value='32'/>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBox'>
+      <Grid>
+        <ToggleButton Style='{StaticResource ComboToggle}' ClickMode='Press'
+            IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'/>
+        <ContentPresenter IsHitTestVisible='False' Margin='10,6,30,6' VerticalAlignment='Center'
+            Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}'/>
+        <Popup x:Name='PART_Popup' IsOpen='{TemplateBinding IsDropDownOpen}' Placement='Bottom' AllowsTransparency='True' Focusable='False'>
+          <Border Background='#191C23' BorderBrush='#343A46' BorderThickness='1' CornerRadius='8' Padding='0,4'
+              MinWidth='{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}' MaxHeight='{TemplateBinding MaxDropDownHeight}'>
+            <ScrollViewer><StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Contained'/></ScrollViewer>
+          </Border>
+        </Popup>
+      </Grid>
+      <ControlTemplate.Triggers><Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='0.5'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
 </ResourceDictionary>";
+
+        /// For the selftest: the theme's XAML parses (its errors would otherwise only show at startup).
+        internal static ResourceDictionary Parse() { return (ResourceDictionary)XamlReader.Parse(Xaml); }
 
         public static void Apply(Application app)
         {

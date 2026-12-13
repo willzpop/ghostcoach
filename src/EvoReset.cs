@@ -32,8 +32,11 @@ namespace GhostCoach
         // Damage: 5 floats from 0 (front, rear, left, right, centre; can pass 100, telemetry shows min(x/100, 1)) at +0x558 in the one object of type exe+0x605B230 (this EVO build).
         // Found by zeroing candidates one at a time: this copy is the source, the others follow it. Telemetry car_damage is it / 100.
         const ulong DmgRva = 0x605B230; const int DmgOff = 0x558;
+        // suspension damage: the physics car (type exe+CarRva) lists its 4 suspensions (LF, RF, LR, RR) at +SuspVec; each one's
+        // damage getter (virtual slot 0x90) returns bend / max bend, two floats read from the code of that getter
+        const ulong CarRva = 0x6042A78; const int SuspVec = 0x6220, SuspGetter = 0x90;
 
-        public class Point { public int Pid; public ulong[] Recs; public byte[][] Data; public double Speed; public string Track; public ulong[] Dmg; }
+        public class Point { public int Pid; public ulong[] Recs; public byte[][] Data; public double Speed; public string Track; public ulong[] Dmg, Cars; }
         public Point Saved;
         public Action<string> Log = s => { };
 
@@ -121,24 +124,82 @@ namespace GhostCoach
             catch { return null; }
         }
 
-        /// The player's damage from EVO's graphics page (front, rear, left, right, centre; 0 to 1), or null.
+        /// The player's damage from EVO's graphics page (front, rear, left, right, centre, then suspension LF, RF, LR, RR; 0 to 1), or null.
         static float[] TelemetryDamage()
         {
             try
             {
                 int off = (int)Marshal.OffsetOf(typeof(AcEvoGraphics), "car_damage");
                 using (var m = MemoryMappedFile.OpenExisting(AcEvoSource.GfxName, MemoryMappedFileRights.Read))
-                using (var v = m.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)) return Enumerable.Range(0, 5).Select(i => v.ReadSingle(off + i * 4)).ToArray();
+                using (var v = m.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)) return Enumerable.Range(0, 9).Select(i => v.ReadSingle(off + i * 4)).ToArray();
             }
             catch { return null; }
         }
 
-        /// Addresses of the damage floats in every object of the damage type.
-        static List<ulong> FindDamage(IntPtr h, ulong dvt)
+        /// Addresses of the damage floats in every object of the damage type, and every physics car object.
+        static void FindDamage(IntPtr h, ulong dvt, ulong cvt, List<ulong> dmg, List<ulong> cars)
         {
+            Sweep(h, (c, b, n) =>
+            {
+                for (int o = 0; o + 8 <= n; o += 8)
+                {
+                    ulong q = BitConverter.ToUInt64(b, o);
+                    if (q == dvt) dmg.Add(c + (ulong)o + DmgOff); else if (q == cvt) cars.Add(c + (ulong)o);
+                }
+            });
+        }
+
+        static byte[] Read(IntPtr h, ulong a, int n)
+        {
+            var b = new byte[n]; IntPtr got;
+            return ReadProcessMemory(h, new IntPtr((long)a), b, new IntPtr(n), out got) && (int)got == n ? b : null;
+        }
+
+        /// The floats to zero on one physics car (each damaged corner's bend and the peak load it is recomputed from), if its 4 suspension
+        /// damages (bend / max) match want[0..3]. Null otherwise. EVO recomputes bend = min((peak - threshold) * rate, max) from the peak
+        /// load stored after it (bend +8 threshold, +0xC rate, +0x10 max, +0x18 peak), so zeroing only the bend comes back.
+        /// The offsets come from the getter's code: vmovss xmm1,[rcx+max] ... vmovss xmm0,[rcx+bend]; vdivss xmm0,xmm0,xmm1.
+        static ulong[] SuspBends(IntPtr h, ulong car, ulong cvt, ulong lo, ulong hi, float[] want)
+        {
+            var hd = Read(h, car, 8); var vec = Read(h, car + SuspVec, 16);
+            if (hd == null || vec == null || BitConverter.ToUInt64(hd, 0) != cvt) return null;
+            ulong first = BitConverter.ToUInt64(vec, 0), last = BitConverter.ToUInt64(vec, 8);
+            if (last < first || last - first != 32) return null;
             var res = new List<ulong>();
-            Sweep(h, (c, b, n) => { for (int o = 0; o + 8 <= n; o += 8) if (BitConverter.ToUInt64(b, o) == dvt) res.Add(c + (ulong)o + DmgOff); });
-            return res;
+            for (int i = 0; i < 4; i++)
+            {
+                var pb = Read(h, first + (ulong)(i * 8), 8); if (pb == null) return null;
+                ulong o = BitConverter.ToUInt64(pb, 0);
+                var vb = Read(h, o, 8); if (vb == null) return null;
+                ulong vt = BitConverter.ToUInt64(vb, 0); if (vt < lo || vt >= hi) return null;
+                var fb = Read(h, vt + SuspGetter, 8); if (fb == null) return null;
+                ulong fn = BitConverter.ToUInt64(fb, 0);
+                byte[] code = null;
+                for (int hop = 0; hop < 4; hop++)   // jump thunks
+                {
+                    if (fn < lo || fn >= hi) return null;
+                    code = Read(h, fn, 40); if (code == null) return null;
+                    if (code[0] != 0xE9) break;
+                    fn = (ulong)((long)fn + 5 + BitConverter.ToInt32(code, 1));
+                }
+                if (code == null || code[0] != 0xC5 || code[1] != 0xFA || code[2] != 0x10 || code[3] != 0x89) return null;
+                int maxOff = BitConverter.ToInt32(code, 4), bendOff = -1;
+                for (int k = 8; k + 12 <= code.Length; k++)
+                    if (code[k] == 0xC5 && code[k + 1] == 0xFA && code[k + 2] == 0x10 && code[k + 3] == 0x81 && code[k + 8] == 0xC5 && code[k + 9] == 0xFA && code[k + 10] == 0x5E && code[k + 11] == 0xC1)
+                    { bendOff = BitConverter.ToInt32(code, k + 4); break; }
+                if (bendOff < 0 || bendOff > 0x10000 || maxOff < 0 || maxOff > 0x10000) return null;
+                var bend = Read(h, o + (ulong)bendOff, 4); var max = Read(h, o + (ulong)maxOff, 4);
+                if (bend == null || max == null) return null;
+                float bv = BitConverter.ToSingle(bend, 0), mv = BitConverter.ToSingle(max, 0);
+                if (!(bv >= 0 && bv < 1 && mv > 0 && mv < 1)) return null;
+                if (!(Math.Abs(bv / mv - want[i]) <= 0.005)) return null;
+                if (bv == 0) continue;   // this corner is fine
+                var blk = Read(h, o + (ulong)bendOff, 0x1C); if (blk == null || maxOff != bendOff + 0x10) return null;
+                float thr = BitConverter.ToSingle(blk, 8), rate = BitConverter.ToSingle(blk, 0xC), peak = BitConverter.ToSingle(blk, 0x18);
+                if (!(Math.Abs(Math.Min((peak - thr) * rate, mv) - bv) <= 1e-5)) return null;   // layout not as expected: touch nothing
+                res.Add(o + (ulong)bendOff); res.Add(o + (ulong)bendOff + 0x18);
+            }
+            return res.ToArray();
         }
 
         // ---------- finding the bodies ----------
@@ -222,7 +283,7 @@ namespace GhostCoach
 
         /// Every body of that type heavier than 1.5 kg, grouped into cars (bodies within 4 m of a body over 100 kg). The player's car is the
         /// group whose heaviest body moves like the telemetry velocity, closest to the telemetry position as the tie-break. why = reason when none fits.
-        static List<ulong> FindBodies(IntPtr h, ulong vt, ulong dvt, List<ulong> dmg, double[] pos, double[] vel, out string why)
+        static List<ulong> FindBodies(IntPtr h, ulong vt, ulong dvt, List<ulong> dmg, ulong cvt, List<ulong> cars, double[] pos, double[] vel, out string why)
         {
             var all = new List<Body>();
             var clock = Stopwatch.StartNew();
@@ -233,6 +294,7 @@ namespace GhostCoach
                 {
                     ulong q = BitConverter.ToUInt64(b, o);
                     if (q == dvt) { dmg.Add(c + (ulong)o + DmgOff); continue; }   // the damage object, found in the same sweep
+                    if (q == cvt) { cars.Add(c + (ulong)o); continue; }   // the physics car (suspension damage)
                     if (q != vt || o + RecOff + 0xE0 > n) continue;
                     int r = o + RecOff;
                     if (!BodyShape(b, r) || !(BitConverter.ToDouble(b, r - 0xF0) > 1.5)) continue;
@@ -277,8 +339,8 @@ namespace GhostCoach
                 {
                     ulong vt = BodyType(h, p, pos);
                     string miss;
-                    var dmg = new List<ulong>();
-                    var recs = FindBodies(h, vt, (ulong)p.MainModule.BaseAddress.ToInt64() + DmgRva, dmg, pos, vel, out miss);
+                    var dmg = new List<ulong>(); var cars = new List<ulong>(); ulong lo0 = (ulong)p.MainModule.BaseAddress.ToInt64();
+                    var recs = FindBodies(h, vt, lo0 + DmgRva, dmg, lo0 + CarRva, cars, pos, vel, out miss);
                     if (recs.Count < 5 || recs.Count > 16)
                         return "No point set: " + (miss ?? "found " + recs.Count + " parts of your car, expected 5 to 16") + ". The old point was cleared; try again on track.";
                     var data = new byte[recs.Count][];
@@ -294,7 +356,7 @@ namespace GhostCoach
                     finally { NtResumeProcess(h); }
                     int heavy = Enumerable.Range(0, recs.Count).OrderByDescending(i => BitConverter.ToDouble(data[i], 0x10)).First();
                     double speed = Math.Sqrt(Enumerable.Range(0, 3).Sum(k => Math.Pow(BitConverter.ToDouble(data[heavy], 0x1A0 + k * 8), 2)));
-                    Saved = new Point { Pid = p.Id, Recs = recs.ToArray(), Data = data, Speed = speed, Track = TrackName(), Dmg = dmg.ToArray() };
+                    Saved = new Point { Pid = p.Id, Recs = recs.ToArray(), Data = data, Speed = speed, Track = TrackName(), Dmg = dmg.ToArray(), Cars = cars.ToArray() };
                     return string.Format("Reset point set ({0:0} km/h, {1} bodies).", speed * 3.6, recs.Count);
                 }
                 catch (LmuResetRefused e) { return e.Message + " (The old point was cleared.)"; }
@@ -302,9 +364,93 @@ namespace GhostCoach
             }
         }
 
+        /// Zeroes the player's body damage (the one damage object matching telemetry) and suspension damage (bend and peak load on the one
+        /// physics car matching telemetry). Suspension load is rebuilt from body damage ((front or rear + side) / 2), so both go together. EVO must be frozen.
+        static string RepairDamage(IntPtr h, ulong lo, ulong hi, float[] tel, bool body, bool susp, List<ulong> dmgAt, List<ulong> carAt)
+        {
+            ulong dvt = lo + DmgRva, cvt = lo + CarRva; string dmgNote = "";
+            if (body)
+            {
+                // only the object that still has the damage type and holds exactly the player's damage (AI cars have their own)
+                var hit = new List<ulong>();
+                foreach (ulong d in dmgAt)
+                {
+                    var vb = new byte[8]; var fb = new byte[20]; IntPtr got;
+                    if (!ReadProcessMemory(h, new IntPtr((long)(d - DmgOff)), vb, new IntPtr(8), out got) || BitConverter.ToUInt64(vb, 0) != dvt) continue;
+                    if (!ReadProcessMemory(h, new IntPtr((long)d), fb, new IntPtr(20), out got) || (int)got != 20) continue;
+                    // memory can go past 100 (365 seen); telemetry stops at 1, so compare the capped value
+                    if (Enumerable.Range(0, 5).All(k => { float m = BitConverter.ToSingle(fb, k * 4); return m >= 0 && m < 10000 && Math.Abs(Math.Min(m / 100f, 1f) - tel[k]) <= 0.005; })) hit.Add(d);
+                }
+                IntPtr wr;
+                if (hit.Count == 1 && WriteProcessMemory(h, new IntPtr((long)hit[0]), new byte[20], new IntPtr(20), out wr) && (int)wr == 20) dmgNote = " Body damage repaired.";
+                else dmgNote = hit.Count > 1 ? " Body damage not repaired (more than one car matched)." : " Body damage not repaired (couldn't find it on this EVO version).";
+            }
+            if (susp)
+            {
+                // only the physics car whose 4 suspension values are exactly the player's (undamaged AI cars all read 0)
+                var want = tel.Skip(5).ToArray();
+                var hits = carAt.Select(c => SuspBends(h, c, cvt, lo, hi, want)).Where(x => x != null).ToList();
+                int ok = 0;
+                if (hits.Count == 1)
+                    foreach (ulong a in hits[0]) { IntPtr wr; if (WriteProcessMemory(h, new IntPtr((long)a), new byte[4], new IntPtr(4), out wr) && (int)wr == 4) ok++; }
+                dmgNote += hits.Count == 1 && ok == hits[0].Length ? " Suspension repaired." : hits.Count > 1 ? " Suspension not repaired (more than one car matched)." :
+                    hits.Count == 1 ? " Suspension only partly repaired." : " Suspension not repaired (couldn't find it on this EVO version).";
+            }
+            return dmgNote;
+        }
+
         public string Reset(bool keepSpeed) { return Reset(keepSpeed, false); }
 
-        /// repairDamage: also zero the damage, but only in the damage object whose values match the player's telemetry damage.
+        /// Repair the body and suspension damage where the car is, no reset point needed. Uses the objects found at Set point when there is one,
+        /// otherwise (or if those are gone) sweeps EVO's memory for them first (about 2 s).
+        public string RepairNow()
+        {
+            using (var p = Game())
+            {
+                string why = Problem(p); if (why != null) return why;
+                var tel = TelemetryDamage();
+                if (tel == null) return "No damage reading from EVO. Are you on track?";
+                bool body = tel.Take(5).Any(x => x > 0), susp = tel.Skip(5).Any(x => x > 0);
+                if (!body && !susp) return "Damage repaired: there was none.";
+                IntPtr h = OpenProcess(Access, false, p.Id); if (h == IntPtr.Zero) return "Can't open EVO.";
+                try
+                {
+                    ulong lo = (ulong)p.MainModule.BaseAddress.ToInt64(), hi = lo + (ulong)p.MainModule.ModuleMemorySize;
+                    var s = Saved; string note = null;
+                    for (int pass = 0; pass < 2; pass++)
+                    {
+                        var dmg = new List<ulong>(); var cars = new List<ulong>();
+                        if (pass == 0) { if (s == null || s.Pid != p.Id || s.Dmg == null || s.Cars == null) continue; dmg.AddRange(s.Dmg); cars.AddRange(s.Cars); }
+                        else FindDamage(h, lo + DmgRva, lo + CarRva, dmg, cars);
+                        NtSuspendProcess(h);
+                        try { note = RepairDamage(h, lo, hi, tel, body, susp, dmg, cars); }
+                        finally { NtResumeProcess(h); }
+                        if (!note.Contains("not repaired") && !note.Contains("partly")) return "Damage repaired." + note;
+                    }
+                    return "Damage not fully repaired." + note;
+                }
+                finally { CloseHandle(h); }
+            }
+        }
+
+        /// Research/test: the damage part of the reset on its own, with the same checks (offline only, EVO frozen while writing).
+        public static string RepairSuspensionNow()
+        {
+            using (var p = Game())
+            {
+                string why = Problem(p); if (why != null) return why;
+                var tel = TelemetryDamage(); if (tel == null || !tel.Any(x => x > 0)) return "No damage in telemetry.";
+                IntPtr h = OpenProcess(Access, false, p.Id); if (h == IntPtr.Zero) return "Can't open EVO.";
+                ulong lo = (ulong)p.MainModule.BaseAddress.ToInt64(), hi = lo + (ulong)p.MainModule.ModuleMemorySize;
+                var dmg = new List<ulong>(); var cars = new List<ulong>(); FindDamage(h, lo + DmgRva, lo + CarRva, dmg, cars);
+                NtSuspendProcess(h);
+                try { return string.Format("telemetry {0}; {1} damage objects, {2} physics cars.", string.Join(" ", tel.Select(x => x.ToString("0.####"))), dmg.Count, cars.Count) +
+                    RepairDamage(h, lo, hi, tel, tel.Take(5).Any(x => x > 0), tel.Skip(5).Any(x => x > 0), dmg, cars); }
+                finally { NtResumeProcess(h); CloseHandle(h); }
+            }
+        }
+
+        /// repairDamage: also zero the body and suspension damage, but only in the objects whose values match the player's telemetry damage.
         public string Reset(bool keepSpeed, bool repairDamage)
         {
             var s = Saved;
@@ -319,9 +465,12 @@ namespace GhostCoach
                 int written = 0;
                 ulong dvt = lo + DmgRva;
                 var tel = repairDamage ? TelemetryDamage() : null;
-                bool damaged = tel != null && tel.Any(x => x > 0);
-                var dmgAt = damaged ? (s.Dmg ?? new ulong[0]).ToList() : new List<ulong>();
-                if (damaged && dmgAt.Count == 0) dmgAt = FindDamage(h, dvt);   // not seen at Set point: look now (about 2 s)
+                ulong cvt = lo + CarRva;
+                bool body = tel != null && tel.Take(5).Any(x => x > 0), susp = tel != null && tel.Skip(5).Any(x => x > 0);
+                var dmgAt = body ? (s.Dmg ?? new ulong[0]).ToList() : new List<ulong>();
+                var carAt = susp ? (s.Cars ?? new ulong[0]).ToList() : new List<ulong>();
+                if ((body && dmgAt.Count == 0) || (susp && carAt.Count == 0))   // not seen at Set point: look now (about 2 s)
+                { dmgAt.Clear(); carAt.Clear(); FindDamage(h, dvt, cvt, dmgAt, carAt); }
                 string dmgNote = "";
                 NtSuspendProcess(h);
                 try
@@ -349,22 +498,7 @@ namespace GhostCoach
                         IntPtr wr;
                         if (WriteProcessMemory(h, new IntPtr((long)s.Recs[i]), part, new IntPtr(Movable), out wr) && (int)wr == Movable) written++;
                     }
-                    if (damaged)
-                    {
-                        // only the object that still has the damage type and holds exactly the player's damage (AI cars have their own)
-                        var hit = new List<ulong>();
-                        foreach (ulong d in dmgAt)
-                        {
-                            var vb = new byte[8]; var fb = new byte[20]; IntPtr got;
-                            if (!ReadProcessMemory(h, new IntPtr((long)(d - DmgOff)), vb, new IntPtr(8), out got) || BitConverter.ToUInt64(vb, 0) != dvt) continue;
-                            if (!ReadProcessMemory(h, new IntPtr((long)d), fb, new IntPtr(20), out got) || (int)got != 20) continue;
-                            // memory can go past 100 (365 seen); telemetry stops at 1, so compare the capped value
-                            if (Enumerable.Range(0, 5).All(k => { float m = BitConverter.ToSingle(fb, k * 4); return m >= 0 && m < 10000 && Math.Abs(Math.Min(m / 100f, 1f) - tel[k]) <= 0.005; })) hit.Add(d);
-                        }
-                        IntPtr wr;
-                        if (hit.Count == 1 && WriteProcessMemory(h, new IntPtr((long)hit[0]), new byte[20], new IntPtr(20), out wr) && (int)wr == 20) dmgNote = " Damage repaired.";
-                        else dmgNote = hit.Count > 1 ? " Damage not repaired (more than one car matched)." : " Damage not repaired (couldn't find it on this EVO version).";
-                    }
+                    dmgNote = RepairDamage(h, lo, hi, tel, body, susp, dmgAt, carAt);
                 }
                 finally { NtResumeProcess(h); CloseHandle(h); }
                 if (written != s.Recs.Length) return string.Format("Only {0} of {1} bodies were written: the car may be in a bad state. Restart the session if it misbehaves.", written, s.Recs.Length);

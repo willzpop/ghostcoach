@@ -460,6 +460,10 @@ namespace GhostCoach
         /// Set when the buffer holds a fresh copy of every car's telemetry (about 10 Hz): Decode then samples the field.
         public bool FieldDue;
         public readonly LmuField Field = new LmuField();
+        /// Timing snapshot for the LMU relative / standings / weather overlays (LmuBoard.cs), rebuilt when scoring updates.
+        public LmuBoard Board;
+        public double BoardET = double.NaN;
+        public readonly Dictionary<int, string[]> CarInfo = new Dictionary<int, string[]>();
     }
 
     public class LmuSource : ITelemetrySource
@@ -490,6 +494,7 @@ namespace GhostCoach
             if (_mmf != null) { _mmf.Dispose(); _mmf = null; }
             _st.YamlKey = ""; _st.LastLap = int.MinValue; _st.LastPct = -1; _st.LastET = double.NaN;
             _st.FieldDue = false; _st.Field.Reset();
+            _st.Board = null; _st.BoardET = double.NaN; _st.CarInfo.Clear(); LmuBoard.Publish(null);
         }
 
         public Frame Next()
@@ -499,6 +504,7 @@ namespace GhostCoach
                 if (!Open()) { Thread.Sleep(200); return new Frame { Connected = false, Sim = Sims.Lmu }; }
                 Copy();
                 var f = Decode(_buf, _st);
+                if (_st.Board != null) { LmuBoard.Publish(_st.Board); _st.Board = null; }
                 if (f != null) { if (!f.OnTrack) Thread.Sleep(100); return f; }
                 Thread.Sleep(5);
             }
@@ -686,8 +692,16 @@ namespace GhostCoach
             if (st.FieldDue)
             {
                 st.FieldDue = false;
+                LmuBoard.ReadCarInfo(buf, st.CarInfo);       // each car's model and tyres, for the standings overlays
                 var laps = st.Field.Tick(buf, si, vs, me, len, key);
                 if (laps.Count > 0) f.FieldLaps = laps;
+            }
+
+            // the relative / standings / weather overlays: a new snapshot each time LMU updates scoring (about 5 Hz)
+            if (si.mCurrentET != st.BoardET)
+            {
+                st.BoardET = si.mCurrentET;
+                st.Board = LmuBoard.Build(si, vs, me, tel, len, st.CarInfo);
             }
             return f;
         }

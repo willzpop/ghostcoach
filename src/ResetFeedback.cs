@@ -25,7 +25,7 @@ namespace GhostCoach
         public static bool Worked(string msg)
         {
             if (string.IsNullOrEmpty(msg)) return false;
-            return msg.StartsWith("Reset done", StringComparison.Ordinal) || msg.StartsWith("Reset point set", StringComparison.Ordinal);
+            return msg.StartsWith("Reset done", StringComparison.Ordinal) || msg.StartsWith("Reset point set", StringComparison.Ordinal) || msg.StartsWith("Damage repaired", StringComparison.Ordinal);
         }
 
         /// Call on the UI thread with the message the reset returned. isSet = it was Set point, not Reset.

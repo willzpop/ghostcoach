@@ -311,8 +311,8 @@ namespace GhostCoach
         public bool AcBackupPlain = true;
         // LMU active reset (experimental, offline without anti-cheat only): keys and wheel buttons
         public string LmuSetKey = "F6", LmuResetKey = "F7", LmuSetButton = "", LmuResetButton = "";
-        public string EvoSetKey = "F6", EvoResetKey = "F7", EvoSetButton = "", EvoResetButton = "";
-        public bool EvoKeepSpeed = true, EvoRepairDamage = true;
+        public string EvoSetKey = "F6", EvoResetKey = "F7", EvoSetButton = "", EvoResetButton = "", EvoRepairKey = "F8", EvoRepairButton = "";
+        public bool EvoKeepSpeed = true, EvoRepairDamage = true, EvoSpanScreens = true;
         public bool ResetSound = true, ResetToast = true;   // LMU / EVO reset: chime and on-screen text when a Set point / Reset works (or fails)
         public bool LmuKeepSpeed = false, LmuRestoreTyres = true;   // LMU reset: put the car back moving at the saved speed (experimental) instead of standing     // also keep the latest backup as ordinary files you can browse
 
@@ -1086,7 +1086,7 @@ namespace GhostCoach
             catch { return null; }
         }
 
-        static SessionContext LoadSessionInfo(string historyDir)
+        internal static SessionContext LoadSessionInfo(string historyDir)
         {
             try
             {
@@ -1152,9 +1152,11 @@ namespace GhostCoach
             if (args.Length > 0 && args[0] == "--selftest") return SelfTest.Run(args);
             if (args.Length > 0 && args[0] == "--test-g61") return SelfTest.TestG61(args);
             if (args.Length > 0 && args[0] == "--lmu-probe") return LmuReset.Cli(args);
+            if (args.Length > 0 && args[0] == "--lmu-session") return LmuSession.Cli(args);
             if (args.Length > 0 && args[0] == "--mem-probe") return SimMemScan.Cli(args);
             if (args.Length > 0 && args[0] == "--evo-reset") { var er = new EvoReset(); er.Log = s => Console.WriteLine("log: " + s); Console.WriteLine(er.SetPoint()); return 0; }
             if (args.Length > 0 && args[0] == "--render") return SelfTest.RenderPng(args);
+            if (args.Length > 0 && args[0] == "--sector-editor-check") return SectorEditorCheck.Run(args);
             if (args.Length > 0 && args[0] == "--live-check") return SelfTest.LiveCheck(args);
             if (args.Length > 1 && args[0] == "--group-check") return SelfTest.GroupCheck(args);
             if (args.Length > 2 && args[0] == "--render-real") return SelfTest.RenderReal(args);

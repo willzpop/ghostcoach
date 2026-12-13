@@ -121,6 +121,7 @@ namespace GhostCoach
                 if (msg == 0x0312 && wp.ToInt32() == LmuResetHotkeyId) { LmuDoReset(); handled = true; }
                 if (msg == 0x0312 && wp.ToInt32() == EvoSetHotkeyId) { EvoSetPoint(); handled = true; }
                 if (msg == 0x0312 && wp.ToInt32() == EvoResetHotkeyId) { EvoDoReset(); handled = true; }
+                if (msg == 0x0312 && wp.ToInt32() == EvoRepairHotkeyId) { EvoRepair(); handled = true; }
                 return IntPtr.Zero;
             });
             RegisterDeltaKey();
@@ -195,6 +196,7 @@ namespace GhostCoach
             if (_lmuKeysOn && !string.IsNullOrEmpty(_cfg.LmuResetButton) && down.Contains(_cfg.LmuResetButton)) LmuDoReset();
             if (_evoKeysOn && !string.IsNullOrEmpty(_cfg.EvoSetButton) && down.Contains(_cfg.EvoSetButton)) EvoSetPoint();
             if (_evoKeysOn && !string.IsNullOrEmpty(_cfg.EvoResetButton) && down.Contains(_cfg.EvoResetButton)) EvoDoReset();
+            if (_evoKeysOn && !string.IsNullOrEmpty(_cfg.EvoRepairButton) && down.Contains(_cfg.EvoRepairButton)) EvoRepair();
         }
 
         UIElement BuildDeltaCard()

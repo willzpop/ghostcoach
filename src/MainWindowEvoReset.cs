@@ -8,7 +8,7 @@ namespace GhostCoach
 {
     public partial class MainWindow
     {
-        const int EvoSetHotkeyId = 0x6C0E, EvoResetHotkeyId = 0x6C0F;
+        const int EvoSetHotkeyId = 0x6C0E, EvoResetHotkeyId = 0x6C0F, EvoRepairHotkeyId = 0x6C10;
         readonly EvoReset _evo = new EvoReset();
         bool _evoKeysOn, _evoBusy;
         DateTime _evoCheck = DateTime.MinValue;
@@ -33,6 +33,7 @@ namespace GhostCoach
             _evoCheck = DateTime.UtcNow;
             bool want = _cfg.GameOn(Sims.AcEvo) && EvoReset.Running();
             if (want != _evoKeysOn) EvoKeys(want);
+            if (want) EvoSpanTick();
             if (_evoStatus != null && !_evoBusy && !want) _evoStatus.Text = EvoStatusText();
         }
 
@@ -40,13 +41,15 @@ namespace GhostCoach
         {
             _evoKeysOn = on;
             if (_hotkeyHwnd == IntPtr.Zero) return;
-            UnregisterHotKey(_hotkeyHwnd, EvoSetHotkeyId); UnregisterHotKey(_hotkeyHwnd, EvoResetHotkeyId);
+            UnregisterHotKey(_hotkeyHwnd, EvoSetHotkeyId); UnregisterHotKey(_hotkeyHwnd, EvoResetHotkeyId); UnregisterHotKey(_hotkeyHwnd, EvoRepairHotkeyId);
             if (!on) return;
             uint mods, vk;
             if (HotkeyText.Parse(_cfg.EvoSetKey, out mods, out vk) && !RegisterHotKey(_hotkeyHwnd, EvoSetHotkeyId, mods | 0x4000, vk))
                 _ctl.Log("Could not register " + _cfg.EvoSetKey + " for the EVO reset point (another app uses it).");
             if (HotkeyText.Parse(_cfg.EvoResetKey, out mods, out vk) && !RegisterHotKey(_hotkeyHwnd, EvoResetHotkeyId, mods | 0x4000, vk))
                 _ctl.Log("Could not register " + _cfg.EvoResetKey + " for the EVO reset (another app uses it).");
+            if (HotkeyText.Parse(_cfg.EvoRepairKey, out mods, out vk) && !RegisterHotKey(_hotkeyHwnd, EvoRepairHotkeyId, mods | 0x4000, vk))
+                _ctl.Log("Could not register " + _cfg.EvoRepairKey + " for the EVO damage repair (another app uses it).");
         }
 
         ResetFeedback _resetFb;
@@ -86,6 +89,8 @@ namespace GhostCoach
         void EvoSetPoint() { EvoRun(() => _evo.SetPoint(), true); }
         void EvoDoReset() { bool keep = _cfg.EvoKeepSpeed, fix = _cfg.EvoRepairDamage; EvoRun(() => _evo.Reset(keep, fix), false); }
 
+        void EvoRepair() { EvoRun(() => _evo.RepairNow(), false); }
+
         UIElement EvoResetCard()
         {
             var cfg = _cfg;
@@ -100,21 +105,24 @@ namespace GhostCoach
             var r2 = Row();
             r2.Children.Add(Btn("Set point", EvoSetPoint));
             r2.Children.Add(Btn("Reset", EvoDoReset));
+            r2.Children.Add(Btn("Repair damage", EvoRepair));
             Body(c).Children.Add(r2);
             Body(c).Children.Add(Toggle("Keep speed", "Put the car back moving at the speed and direction it had when you set the point. Without this it comes back standing still.",
                 cfg.EvoKeepSpeed, v => { cfg.EvoKeepSpeed = v; cfg.Save(); }));
-            Body(c).Children.Add(Toggle("Repair damage on reset", "Clear the body damage (front, rear, sides) as you jump back. Only written where it exactly matches the damage EVO reports for your car. Suspension damage isn't covered.",
+            Body(c).Children.Add(Toggle("Repair damage on reset", "Clear the body and suspension damage as you jump back. Only written where it exactly matches the damage EVO reports for your car.",
                 cfg.EvoRepairDamage, v => { cfg.EvoRepairDamage = v; cfg.Save(); }));
             _evoStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Foreground = DimB, Text = EvoStatusText() };
             Body(c).Children.Add(_evoStatus);
             AddResetFeedbackRows(Body(c));
             Body(c).Children.Add(KeyRow("Set point key", () => cfg.EvoSetKey, v => { cfg.EvoSetKey = v; cfg.Save(); if (_evoKeysOn) EvoKeys(true); }));
             Body(c).Children.Add(KeyRow("Reset key", () => cfg.EvoResetKey, v => { cfg.EvoResetKey = v; cfg.Save(); if (_evoKeysOn) EvoKeys(true); }));
+            Body(c).Children.Add(KeyRow("Repair damage key", () => cfg.EvoRepairKey, v => { cfg.EvoRepairKey = v; cfg.Save(); if (_evoKeysOn) EvoKeys(true); }));
             Body(c).Children.Add(WheelRow("Set point wheel", () => cfg.EvoSetButton, v => { cfg.EvoSetButton = v; cfg.Save(); }));
             Body(c).Children.Add(WheelRow("Reset wheel", () => cfg.EvoResetButton, v => { cfg.EvoResetButton = v; cfg.Save(); }));
+            Body(c).Children.Add(WheelRow("Repair damage wheel", () => cfg.EvoRepairButton, v => { cfg.EvoRepairButton = v; cfg.Save(); }));
             Body(c).Children.Add(new TextBlock { Foreground = DimB, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0),
                 Text = "Experimental, made without EVO's makers. Before writing, GhostCoach checks every part is still the same object; if anything changed it refuses. " +
-                       "The gear, engine, tyres and fuel aren't put back, and the lap after a reset may be timed oddly. The keys only work while EVO runs." });
+                       "Repair damage fixes the body and suspension where the car is, without a reset point. The gear, engine, tyres and fuel aren't put back, and the lap after a reset may be timed oddly. The keys only work while EVO runs." });
             return c;
         }
     }

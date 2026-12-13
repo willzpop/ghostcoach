@@ -7,6 +7,7 @@ $src = Get-ChildItem (Join-Path $PSScriptRoot "src") -Filter *.cs | ForEach-Obje
 $refs = @(
   "$wpf\PresentationFramework.dll", "$wpf\PresentationCore.dll", "$wpf\WindowsBase.dll", "$fw\System.Xaml.dll",
   "$fw\System.Net.Http.dll", "$fw\System.Web.Extensions.dll", "$fw\System.Security.dll", "$fw\System.Core.dll",
+  "$fw\System.IO.Compression.dll", "$fw\System.IO.Compression.FileSystem.dll",
   "$wpf\System.Speech.dll",
   # Windows Runtime, for the modern (OneCore) voices
   "$fw\System.Runtime.dll",
