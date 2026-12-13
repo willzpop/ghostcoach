@@ -103,7 +103,7 @@ Live tyre temperatures on the coach overlay, and advice after each lap from the 
 Set a point on track and jump back to it, to practise one corner or sector again and again. Set point and Reset each take a key or a wheel button.
 
 - **Assetto Corsa** (single player, Custom Shaders Patch): GhostCoach installs a small CSP Lua app, *GhostCoach Active Reset*, which saves and restores the car with CSP's physics API. The speed, heading and gear come back too.
-- **Le Mans Ultimate** (experimental, offline Practice without Easy Anti-Cheat only): LMU's physics is paused, the whole car is moved in the game's memory and checked, then the game resumes (the method of [Inactive Reset](https://github.com/kyraws/inactive-reset)). The gear, revs and fuel can be put back, and lap counting is repaired. Use **Start LMU offline** to launch it without anti-cheat; if anti-cheat is running anywhere, reset stays off and touches nothing.
+- **Le Mans Ultimate** (experimental, offline Practice without Easy Anti-Cheat only): LMU's physics is paused, the whole car is moved in the game's memory and checked, then the game resumes (the method of [Inactive Reset](https://github.com/kyraws/inactive-reset)). The gear, revs, fuel, tyre temperatures and tyre wear can be put back, lap counting is repaired, and a track-limits warning still being evaluated is cleared so the next lap counts. In the garage you can also set each tyre's condition and starting temperature for the next Drive (Inactive Reset's tyre preparation). Use **Start LMU offline** to launch it without anti-cheat; if anti-cheat is running anywhere, reset stays off and touches nothing.
 - **AC EVO** (experimental, offline only): EVO is frozen for a split second while every part of the car (body, wheels, fuel tank) is put back, optionally keeping the speed it had.
 - **Feedback:** a short chime and a small pop-up over the game confirm each Set point / Reset, or say why it failed. Both can be switched off; *Test feedback* plays them.
 
@@ -194,4 +194,4 @@ iRacing's live telemetry doesn't include the car's position, so the line can't b
 
 ## Credits
 
-The LMU active reset (`src/LmuMotion*.cs`, `src/LmuPoseReset.cs`) is ported from [Inactive Reset](https://github.com/kyraws/inactive-reset) by Kyraws, MIT licence: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The LMU active reset and tyre tools (`src/LmuMotion*.cs`, `src/LmuPoseReset.cs`, `src/LmuTyreState.cs`) are ported from [Inactive Reset](https://github.com/kyraws/inactive-reset) by Kyraws, MIT licence: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

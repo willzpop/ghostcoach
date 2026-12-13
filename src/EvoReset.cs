@@ -29,8 +29,11 @@ namespace GhostCoach
         const int RecOff = 0x138;          // body record (position) from the object start (type pointer)
         const int HeadLo = -0x100, Len = 0x1E0;   // saved bytes: mass/inertia header through spin
         const int Movable = 0xE0;          // written bytes: position, rotation rows, quaternion, velocity, spin
+        // Damage: 5 floats from 0 (front, rear, left, right, centre; can pass 100, telemetry shows min(x/100, 1)) at +0x558 in the one object of type exe+0x605B230 (this EVO build).
+        // Found by zeroing candidates one at a time: this copy is the source, the others follow it. Telemetry car_damage is it / 100.
+        const ulong DmgRva = 0x605B230; const int DmgOff = 0x558;
 
-        public class Point { public int Pid; public ulong[] Recs; public byte[][] Data; public double Speed; public string Track; }
+        public class Point { public int Pid; public ulong[] Recs; public byte[][] Data; public double Speed; public string Track; public ulong[] Dmg; }
         public Point Saved;
         public Action<string> Log = s => { };
 
@@ -118,6 +121,26 @@ namespace GhostCoach
             catch { return null; }
         }
 
+        /// The player's damage from EVO's graphics page (front, rear, left, right, centre; 0 to 1), or null.
+        static float[] TelemetryDamage()
+        {
+            try
+            {
+                int off = (int)Marshal.OffsetOf(typeof(AcEvoGraphics), "car_damage");
+                using (var m = MemoryMappedFile.OpenExisting(AcEvoSource.GfxName, MemoryMappedFileRights.Read))
+                using (var v = m.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)) return Enumerable.Range(0, 5).Select(i => v.ReadSingle(off + i * 4)).ToArray();
+            }
+            catch { return null; }
+        }
+
+        /// Addresses of the damage floats in every object of the damage type.
+        static List<ulong> FindDamage(IntPtr h, ulong dvt)
+        {
+            var res = new List<ulong>();
+            Sweep(h, (c, b, n) => { for (int o = 0; o + 8 <= n; o += 8) if (BitConverter.ToUInt64(b, o) == dvt) res.Add(c + (ulong)o + DmgOff); });
+            return res;
+        }
+
         // ---------- finding the bodies ----------
 
         static string ExeHash(Process p)
@@ -195,22 +218,25 @@ namespace GhostCoach
             return best.Key;
         }
 
-        class Body { public ulong Rec; public double X, Y, Z, Mass; public double[] Vel, Ref; }   // Ref = telemetry velocity when it was read
+        class Body { public ulong Rec; public double X, Y, Z, Mass, T; public double[] Vel, Ref; }   // T = seconds into the sweep when it was read   // Ref = telemetry velocity when it was read
 
         /// Every body of that type heavier than 1.5 kg, grouped into cars (bodies within 4 m of a body over 100 kg). The player's car is the
         /// group whose heaviest body moves like the telemetry velocity, closest to the telemetry position as the tie-break. why = reason when none fits.
-        static List<ulong> FindBodies(IntPtr h, ulong vt, double[] pos, double[] vel, out string why)
+        static List<ulong> FindBodies(IntPtr h, ulong vt, ulong dvt, List<ulong> dmg, double[] pos, double[] vel, out string why)
         {
             var all = new List<Body>();
+            var clock = Stopwatch.StartNew();
             Sweep(h, (c, b, n) =>
             {
-                var vnow = PlayerVel() ?? vel;
-                for (int o = 0; o + RecOff + 0xE0 <= n; o += 8)
+                var vnow = PlayerVel() ?? vel; double tnow = clock.Elapsed.TotalSeconds;
+                for (int o = 0; o + 8 <= n; o += 8)
                 {
-                    if (BitConverter.ToUInt64(b, o) != vt) continue;
+                    ulong q = BitConverter.ToUInt64(b, o);
+                    if (q == dvt) { dmg.Add(c + (ulong)o + DmgOff); continue; }   // the damage object, found in the same sweep
+                    if (q != vt || o + RecOff + 0xE0 > n) continue;
                     int r = o + RecOff;
                     if (!BodyShape(b, r) || !(BitConverter.ToDouble(b, r - 0xF0) > 1.5)) continue;
-                    all.Add(new Body { Rec = c + (ulong)r, X = BitConverter.ToDouble(b, r), Y = BitConverter.ToDouble(b, r + 8), Z = BitConverter.ToDouble(b, r + 16), Mass = BitConverter.ToDouble(b, r - 0xF0),
+                    all.Add(new Body { Rec = c + (ulong)r, X = BitConverter.ToDouble(b, r), Y = BitConverter.ToDouble(b, r + 8), Z = BitConverter.ToDouble(b, r + 16), Mass = BitConverter.ToDouble(b, r - 0xF0), T = tnow,
                         Vel = new[] { BitConverter.ToDouble(b, r + 0xA0), BitConverter.ToDouble(b, r + 0xA8), BitConverter.ToDouble(b, r + 0xB0) }, Ref = vnow });
                 }
             });
@@ -227,7 +253,13 @@ namespace GhostCoach
             }
             double bdv = best.Ref == null ? 0 : Math.Sqrt(Enumerable.Range(0, 3).Sum(i => Math.Pow(best.Vel[i] - best.Ref[i], 2)));
             if (bdv > 1.5) { why = string.Format("no car body moves like yours ({0:0.0} m/s apart)", bdv); return new List<ulong>(); }
-            return all.Where(x => Math.Sqrt(Math.Pow(x.X - best.X, 2) + Math.Pow(x.Y - best.Y, 2) + Math.Pow(x.Z - best.Z, 2)) < 4).Select(x => x.Rec).ToList();
+            // parts are read up to a couple of seconds apart while the car moves: move each to the moment the main body was read
+            Func<Body, double> gap = x =>
+            {
+                double dt = best.T - x.T;
+                return Math.Sqrt(Math.Pow(x.X + x.Vel[0] * dt - best.X, 2) + Math.Pow(x.Y + x.Vel[1] * dt - best.Y, 2) + Math.Pow(x.Z + x.Vel[2] * dt - best.Z, 2));
+            };
+            return all.Where(x => gap(x) < 4).Select(x => x.Rec).ToList();
         }
         // ---------- set point and reset ----------
 
@@ -245,7 +277,8 @@ namespace GhostCoach
                 {
                     ulong vt = BodyType(h, p, pos);
                     string miss;
-                    var recs = FindBodies(h, vt, pos, vel, out miss);
+                    var dmg = new List<ulong>();
+                    var recs = FindBodies(h, vt, (ulong)p.MainModule.BaseAddress.ToInt64() + DmgRva, dmg, pos, vel, out miss);
                     if (recs.Count < 5 || recs.Count > 16)
                         return "No point set: " + (miss ?? "found " + recs.Count + " parts of your car, expected 5 to 16") + ". The old point was cleared; try again on track.";
                     var data = new byte[recs.Count][];
@@ -261,7 +294,7 @@ namespace GhostCoach
                     finally { NtResumeProcess(h); }
                     int heavy = Enumerable.Range(0, recs.Count).OrderByDescending(i => BitConverter.ToDouble(data[i], 0x10)).First();
                     double speed = Math.Sqrt(Enumerable.Range(0, 3).Sum(k => Math.Pow(BitConverter.ToDouble(data[heavy], 0x1A0 + k * 8), 2)));
-                    Saved = new Point { Pid = p.Id, Recs = recs.ToArray(), Data = data, Speed = speed, Track = TrackName() };
+                    Saved = new Point { Pid = p.Id, Recs = recs.ToArray(), Data = data, Speed = speed, Track = TrackName(), Dmg = dmg.ToArray() };
                     return string.Format("Reset point set ({0:0} km/h, {1} bodies).", speed * 3.6, recs.Count);
                 }
                 catch (LmuResetRefused e) { return e.Message + " (The old point was cleared.)"; }
@@ -269,7 +302,10 @@ namespace GhostCoach
             }
         }
 
-        public string Reset(bool keepSpeed)
+        public string Reset(bool keepSpeed) { return Reset(keepSpeed, false); }
+
+        /// repairDamage: also zero the damage, but only in the damage object whose values match the player's telemetry damage.
+        public string Reset(bool keepSpeed, bool repairDamage)
         {
             var s = Saved;
             if (s == null) return "Set a reset point first.";
@@ -281,6 +317,12 @@ namespace GhostCoach
                 if (h == IntPtr.Zero) return "Can't open EVO.";
                 ulong lo = (ulong)p.MainModule.BaseAddress.ToInt64(), hi = lo + (ulong)p.MainModule.ModuleMemorySize;
                 int written = 0;
+                ulong dvt = lo + DmgRva;
+                var tel = repairDamage ? TelemetryDamage() : null;
+                bool damaged = tel != null && tel.Any(x => x > 0);
+                var dmgAt = damaged ? (s.Dmg ?? new ulong[0]).ToList() : new List<ulong>();
+                if (damaged && dmgAt.Count == 0) dmgAt = FindDamage(h, dvt);   // not seen at Set point: look now (about 2 s)
+                string dmgNote = "";
                 NtSuspendProcess(h);
                 try
                 {
@@ -307,10 +349,26 @@ namespace GhostCoach
                         IntPtr wr;
                         if (WriteProcessMemory(h, new IntPtr((long)s.Recs[i]), part, new IntPtr(Movable), out wr) && (int)wr == Movable) written++;
                     }
+                    if (damaged)
+                    {
+                        // only the object that still has the damage type and holds exactly the player's damage (AI cars have their own)
+                        var hit = new List<ulong>();
+                        foreach (ulong d in dmgAt)
+                        {
+                            var vb = new byte[8]; var fb = new byte[20]; IntPtr got;
+                            if (!ReadProcessMemory(h, new IntPtr((long)(d - DmgOff)), vb, new IntPtr(8), out got) || BitConverter.ToUInt64(vb, 0) != dvt) continue;
+                            if (!ReadProcessMemory(h, new IntPtr((long)d), fb, new IntPtr(20), out got) || (int)got != 20) continue;
+                            // memory can go past 100 (365 seen); telemetry stops at 1, so compare the capped value
+                            if (Enumerable.Range(0, 5).All(k => { float m = BitConverter.ToSingle(fb, k * 4); return m >= 0 && m < 10000 && Math.Abs(Math.Min(m / 100f, 1f) - tel[k]) <= 0.005; })) hit.Add(d);
+                        }
+                        IntPtr wr;
+                        if (hit.Count == 1 && WriteProcessMemory(h, new IntPtr((long)hit[0]), new byte[20], new IntPtr(20), out wr) && (int)wr == 20) dmgNote = " Damage repaired.";
+                        else dmgNote = hit.Count > 1 ? " Damage not repaired (more than one car matched)." : " Damage not repaired (couldn't find it on this EVO version).";
+                    }
                 }
                 finally { NtResumeProcess(h); CloseHandle(h); }
                 if (written != s.Recs.Length) return string.Format("Only {0} of {1} bodies were written: the car may be in a bad state. Restart the session if it misbehaves.", written, s.Recs.Length);
-                return keepSpeed ? string.Format("Reset done at {0:0} km/h.", s.Speed * 3.6) : "Reset done, standing still.";
+                return (keepSpeed ? string.Format("Reset done at {0:0} km/h.", s.Speed * 3.6) : "Reset done, standing still.") + dmgNote;
             }
         }
     }

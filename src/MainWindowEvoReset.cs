@@ -82,7 +82,7 @@ namespace GhostCoach
         }
 
         void EvoSetPoint() { EvoRun(() => _evo.SetPoint(), true); }
-        void EvoDoReset() { bool keep = _cfg.EvoKeepSpeed; EvoRun(() => _evo.Reset(keep), false); }
+        void EvoDoReset() { bool keep = _cfg.EvoKeepSpeed, fix = _cfg.EvoRepairDamage; EvoRun(() => _evo.Reset(keep, fix), false); }
 
         UIElement EvoResetCard()
         {
@@ -101,6 +101,8 @@ namespace GhostCoach
             Body(c).Children.Add(r2);
             Body(c).Children.Add(Toggle("Keep speed", "Put the car back moving at the speed and direction it had when you set the point. Without this it comes back standing still.",
                 cfg.EvoKeepSpeed, v => { cfg.EvoKeepSpeed = v; cfg.Save(); }));
+            Body(c).Children.Add(Toggle("Repair damage on reset", "Clear the body damage (front, rear, sides) as you jump back. Only written where it exactly matches the damage EVO reports for your car. Suspension damage isn't covered.",
+                cfg.EvoRepairDamage, v => { cfg.EvoRepairDamage = v; cfg.Save(); }));
             _evoStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Foreground = DimB, Text = EvoStatusText() };
             Body(c).Children.Add(_evoStatus);
             AddResetFeedbackRows(Body(c));
@@ -110,7 +112,7 @@ namespace GhostCoach
             Body(c).Children.Add(WheelRow("Reset wheel", () => cfg.EvoResetButton, v => { cfg.EvoResetButton = v; cfg.Save(); }));
             Body(c).Children.Add(new TextBlock { Foreground = DimB, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0),
                 Text = "Experimental, made without EVO's makers. Before writing, GhostCoach checks every part is still the same object; if anything changed it refuses. " +
-                       "The gear, engine, tyres, fuel and damage aren't put back, and the lap after a reset may be timed oddly. The keys only work while EVO runs." });
+                       "The gear, engine, tyres and fuel aren't put back, and the lap after a reset may be timed oddly. The keys only work while EVO runs." });
             return c;
         }
     }

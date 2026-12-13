@@ -2,7 +2,7 @@ Third-party notices
 ===================
 
 Inactive Reset (https://github.com/kyraws/inactive-reset)
-Used in: src/LmuMotion.cs, src/LmuMotionSeeds.cs, src/LmuMotionGearSeeds.cs, src/LmuMotionLap.cs, src/LmuPoseReset.cs
+Used in: src/LmuMotion.cs, src/LmuMotionSeeds.cs, src/LmuMotionGearSeeds.cs, src/LmuMotionLap.cs, src/LmuMotionTyre.cs, src/LmuPoseReset.cs, src/LmuTyreState.cs
 
 MIT License
 

@@ -96,7 +96,7 @@ namespace GhostCoach
             Body(c).Children.Add(r2);
             Body(c).Children.Add(Toggle("Keep speed (experimental)", "Put the car back moving at the speed it had when you set the point, instead of standing still. You can stay on the throttle and keep steering when you press Reset. The gear you had at the point is put back, with matching revs. Without this the car comes back standing in neutral.",
                 cfg.LmuKeepSpeed, v => { cfg.LmuKeepSpeed = v; cfg.Save(); }));
-            Body(c).Children.Add(Toggle("Restore fuel (experimental)", "Put the fuel back to what it was when you set the point, so every run has the same weight. Checked against LMU's own telemetry first and skipped if it doesn't match.",
+            Body(c).Children.Add(Toggle("Restore fuel, tyre temperatures and wear (experimental)", "Put the fuel, the tyre temperatures (every layer of every tyre, as Inactive Reset sets them) and the tyre wear (the rubber left on every part of every tyre) back to what they were when you set the point, so every run starts the same. Checked against LMU's own telemetry first and skipped if it doesn't match.",
                 cfg.LmuRestoreTyres, v => { cfg.LmuRestoreTyres = v; cfg.Save(); }));
             _lmuStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Foreground = DimB, Text = LmuStatusText() };
             Body(c).Children.Add(_lmuStatus);
@@ -108,12 +108,112 @@ namespace GhostCoach
             Body(c).Children.Add(WheelRow("Reset wheel", () => cfg.LmuResetButton, v => { cfg.LmuResetButton = v; cfg.Save(); }));
             Body(c).Children.Add(new TextBlock { Foreground = DimB, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0),
                 Text = "Experimental, made without LMU's makers. If an LMU update moves things, GhostCoach finds them again or refuses: it never writes when it isn't sure. " +
-                       "Tyre temperatures, wear and damage aren't put back. After a reset the lap isn't timed, and the delta counts from the reset point. " +
+                       "Damage isn't put back on a reset (tyre wear can also be set in the garage below). After a reset the lap isn't timed, and the delta counts from the reset point; " +
+                       "a track-limits warning still being evaluated is cleared, so the next lap counts. " +
                        "The keys only work while LMU runs without anti-cheat. Method ported from Inactive Reset (MIT licence, by Kyraws)." });
             var r3 = Row();
             r3.Children.Add(Btn("Inactive Reset (GitHub)", () => Open("https://github.com/kyraws/inactive-reset")));
             Body(c).Children.Add(r3);
+            LmuTyrePrepRows(Body(c));
             return c;
+        }
+
+        // ---------------- tyres for the next Drive (Inactive Reset's tyre preparation) ----------------
+
+        readonly double[] _lmuTyreCond = { 100, 100, 100, 100 };
+        readonly double?[] _lmuTyreTemp = new double?[4];
+        TextBlock _lmuTyreStatus;
+        DispatcherTimer _lmuTyreTimer;
+        bool _lmuTyrePolling;
+
+        void LmuTyrePrepRows(Panel body)
+        {
+            body.Children.Add(new TextBlock { Text = "Tyres for the next Drive (garage, experimental)", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 16, 0, 2) });
+            body.Children.Add(new TextBlock { Foreground = DimB, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6),
+                Text = "In the garage of an offline Practice session, set each fitted tyre's condition (100% is new) and, if you like, a starting temperature, then press Prepare tyres and Drive in LMU. " +
+                       "GhostCoach edits LMU's own tyre records so LMU builds the tyres from them on Drive, then checks them against telemetry. Cancel before Drive puts them back. " +
+                       "Temperature is only a starting point: the tyres heat and cool normally after that. Inactive Reset's method." });
+            string[] names = { "Front left", "Front right", "Rear left", "Rear right" };
+            var conds = new TextBox[4]; var temps = new TextBox[4]; var heats = new CheckBox[4];
+            for (int i = 0; i < 4; i++)
+            {
+                int w = i;
+                var r = Row();
+                r.Children.Add(new TextBlock { Text = names[w], Width = 110, VerticalAlignment = VerticalAlignment.Center });
+                conds[w] = new TextBox { Text = _lmuTyreCond[w].ToString("0.#"), Width = 56, VerticalAlignment = VerticalAlignment.Center };
+                r.Children.Add(conds[w]);
+                r.Children.Add(new TextBlock { Text = "% condition", Foreground = DimB, Margin = new Thickness(6, 0, 18, 0), VerticalAlignment = VerticalAlignment.Center });
+                heats[w] = new CheckBox { Content = "start at", IsChecked = _lmuTyreTemp[w].HasValue, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+                r.Children.Add(heats[w]);
+                temps[w] = new TextBox { Text = (_lmuTyreTemp[w] ?? 60).ToString("0.#"), Width = 56, VerticalAlignment = VerticalAlignment.Center };
+                r.Children.Add(temps[w]);
+                r.Children.Add(new TextBlock { Text = "°C", Foreground = DimB, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                body.Children.Add(r);
+            }
+            var br = Row();
+            br.Children.Add(Btn("Prepare tyres", () =>
+            {
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                for (int w = 0; w < 4; w++)
+                {
+                    double v, t;
+                    if (!double.TryParse(conds[w].Text.Trim().TrimEnd('%'), System.Globalization.NumberStyles.Float, inv, out v) || v < 0 || v > 100) { _lmuTyreStatus.Text = names[w] + ": condition must be 0 to 100."; return; }
+                    _lmuTyreCond[w] = v;
+                    if (heats[w].IsChecked == true)
+                    {
+                        if (!double.TryParse(temps[w].Text.Trim(), System.Globalization.NumberStyles.Float, inv, out t) || t < 0 || t > 150) { _lmuTyreStatus.Text = names[w] + ": temperature must be 0 to 150 °C."; return; }
+                        _lmuTyreTemp[w] = t;
+                    }
+                    else _lmuTyreTemp[w] = null;
+                }
+                var cond = (double[])_lmuTyreCond.Clone(); var temp = (double?[])_lmuTyreTemp.Clone();
+                LmuTyreRun(() => _lmu.PrepareTyres(cond, temp), true);
+            }));
+            br.Children.Add(Btn("Cancel", () => LmuTyreRun(() => _lmu.CancelTyres(), false)));
+            body.Children.Add(br);
+            _lmuTyreStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Foreground = DimB,
+                Text = _lmu.TyresStaged ? "Tyres prepared: press Drive in LMU." : "No tyres prepared." };
+            body.Children.Add(_lmuTyreStatus);
+        }
+
+        void LmuTyreRun(Func<string> work, bool watch)
+        {
+            if (_lmuBusy) { _lmuTyreStatus.Text = "Busy with a reset; try again."; return; }
+            _lmuBusy = true;
+            _lmu.Log = s => Dispatcher.BeginInvoke(new Action(() => _ctl.Log(s)));
+            _lmuTyreStatus.Text = "Working...";
+            Task.Run(work).ContinueWith(t =>
+            {
+                _lmuBusy = false;
+                string msg = t.Exception != null ? t.Exception.GetBaseException().Message : t.Result;
+                _ctl.Log("LMU tyres: " + msg);
+                _lmuTyreStatus.Text = msg;
+                if (watch && _lmu.TyresStaged) LmuTyreWatch();
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        /// While tyres are prepared: check a few times a second whether Drive was pressed, then show the result.
+        void LmuTyreWatch()
+        {
+            if (_lmuTyreTimer == null)
+            {
+                _lmuTyreTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                _lmuTyreTimer.Tick += (s, e) =>
+                {
+                    if (!_lmu.TyresStaged) { _lmuTyreTimer.Stop(); return; }
+                    if (_lmuBusy || _lmuTyrePolling) return;
+                    _lmuTyrePolling = true; _lmuBusy = true;
+                    Task.Run(() => _lmu.PollTyres()).ContinueWith(t =>
+                    {
+                        _lmuTyrePolling = false; _lmuBusy = false;
+                        string msg = t.Exception != null ? t.Exception.GetBaseException().Message : t.Result;
+                        if (msg == null) return;
+                        _ctl.Log("LMU tyres: " + msg);
+                        if (_lmuTyreStatus != null) _lmuTyreStatus.Text = msg;
+                    }, TaskScheduler.FromCurrentSynchronizationContext());
+                };
+            }
+            _lmuTyreTimer.Start();
         }
 
         StackPanel KeyRow(string label, Func<string> get, Action<string> set)

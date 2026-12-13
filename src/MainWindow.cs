@@ -138,6 +138,10 @@ namespace GhostCoach
         TextBlock _deltaModeText;
         Dropdown _deltaPicker;
 
+        // -1, -1 is Config's "never placed". Any other spot is kept, negative ones too: with several screens the ones left of
+        // (or above) the main screen have negative coordinates, and a lap delta put there used to jump back to the middle.
+        static bool DeltaTextUnplaced(Config c) { return c.DeltaTextLeft == -1 && c.DeltaTextTop == -1; }
+
         void CentreDeltaText()
         {
             // a little above the middle of the main screen
@@ -292,7 +296,7 @@ namespace GhostCoach
             _sectorOverlay = new OverlayWindow(new SectorOverlayView(ctl.Sectors),
                 () => new Point(cfg.SectorLeft, cfg.SectorTop), p => { cfg.SectorLeft = p.X; cfg.SectorTop = p.Y; }, cfg.SectorScale, "GhostCoach Sectors");
             _sectorOverlay.LayoutChanged += () => cfg.Save();
-            if (cfg.DeltaTextLeft < 0 || cfg.DeltaTextTop < 0) CentreDeltaText();
+            if (DeltaTextUnplaced(cfg)) CentreDeltaText();
             _deltaView = new DeltaTextView(ctl.Coach, ctl.Sectors, cfg);
             _deltaOverlay = new OverlayWindow(_deltaView,
                 () => new Point(cfg.DeltaTextLeft, cfg.DeltaTextTop), p => { cfg.DeltaTextLeft = p.X; cfg.DeltaTextTop = p.Y; }, cfg.DeltaTextScale, "GhostCoach Delta");
@@ -477,7 +481,7 @@ namespace GhostCoach
             _coachOverlay.Left = c.CoachLeft; _coachOverlay.Top = c.CoachTop;
             _fuelOverlay.Left = c.FuelLeft; _fuelOverlay.Top = c.FuelTop;
             _sectorOverlay.Left = c.SectorLeft; _sectorOverlay.Top = c.SectorTop; _sectorOverlay.SetScale(c.SectorScale);
-            if (c.DeltaTextLeft < 0 || c.DeltaTextTop < 0) CentreDeltaText();
+            if (DeltaTextUnplaced(c)) CentreDeltaText();
             _deltaOverlay.Left = c.DeltaTextLeft; _deltaOverlay.Top = c.DeltaTextTop; _deltaOverlay.SetScale(c.DeltaTextScale); _deltaOverlay.Relayout();
             RegisterDeltaKey();      // each game has its own key and wheel button
             _assignWheel = null;

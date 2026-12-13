@@ -21,7 +21,7 @@ namespace GhostCoach
 {
     public class LmuResetRefused : Exception { public LmuResetRefused(string m) : base(m) { } }
 
-    public class LmuPoseReset : IDisposable
+    public partial class LmuPoseReset : IDisposable
     {
         // ---------------- process memory ----------------
         [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
@@ -204,6 +204,8 @@ namespace GhostCoach
                 sb.AppendLine("lap state: sector " + I32(c + _m["LapSector"]) + ", lap counting " + I32(c + _m["LapCountFlag"]) + ", next counts " + Read(c + _m["LapCountFlag"] + 4, 1)[0] +
                     ", pit state " + I32(c + _m["PitState"]) + ", pit flag " + Read(c + _m["PitFlag"], 1)[0]);
             }
+            sb.AppendLine(_m.HasTrackLimits ? "track-limits state: " + I32(Container(slot) + _m["TrackLimitState"]) + " (5 = nothing pending)"
+                : "track-limits state: not found (" + (_m.TrackLimitProblem ?? "?") + ")");
             if (!_m.HasGear) sb.AppendLine("gearbox: not found (" + (_m.GearProblem ?? "?") + ")");
             else
             {
@@ -428,7 +430,7 @@ namespace GhostCoach
         }
 
         // ---------------- saved point ----------------
-        public class Point { public double[] Pos, Matrix, LocalVel; public string Track, Car; public double Speed; public int Gear; public double[][] Tyres; public double Fuel = double.NaN; public TyreGrid[] Grids; }
+        public class Point { public double[] Pos, Matrix, LocalVel; public string Track, Car; public double Speed; public int Gear; public double[][] Tyres; public double Fuel = double.NaN; public TyreGrid[] Grids; public TyreHeat[] Heat; public string HeatWhy; }
 
         /// Experimental: each tyre object points (at +0xA10 and +0xA18) to two 8 KB arrays that look like the tread's temperature
         /// grid (rows of five temperatures through the rubber, then compound constants). Saved whole and written back only if the
@@ -553,9 +555,13 @@ namespace GhostCoach
                 if (Math.Abs(fuel - t2.mFuel) < 0.05 && fuel >= 0 && fuel <= Math.Max(1, t2.mFuelCapacity) + 0.5) p.Fuel = fuel;
             }
             catch (LmuResetRefused) { }
+            // tyre temperatures (Inactive Reset's thermal nodes), checked against telemetry
+            p.Heat = SaveHeat(out p.HeatWhy);
             Saved = p;
-            return string.Format("Reset point set ({0:0} km/h, {1}{2}).", p.Speed * 3.6, GearName(p.Gear),
-                !double.IsNaN(p.Fuel) ? string.Format(", fuel {0:0.0} L", p.Fuel) : ", fuel not saved");
+            return string.Format("Reset point set ({0:0} km/h, {1}{2}{3}).", p.Speed * 3.6, GearName(p.Gear),
+                !double.IsNaN(p.Fuel) ? string.Format(", fuel {0:0.0} L", p.Fuel) : ", fuel not saved",
+                p.Heat == null ? ", tyre temperatures not saved: " + p.HeatWhy
+                : p.Heat.All(h => h.Depth != null) ? ", tyre temperatures and wear saved" : ", tyre temperatures saved, wear not: " + p.Heat[0].WearWhy);
         }
 
         // ---------------- maths (from DirectPosePlan) ----------------
@@ -608,7 +614,7 @@ namespace GhostCoach
         }
 
         // ---------------- the plan ----------------
-        class Field { public string Name; public ulong Addr; public byte[] Payload; public bool Invalidation; public int FloatSize; }
+        class Field { public string Name; public ulong Addr; public byte[] Payload; public bool Invalidation; public int FloatSize; public bool Thermal; }
 
         Body ReadBody(ulong p)
         {
@@ -737,6 +743,7 @@ namespace GhostCoach
             if (_m.HasGear) { gearSet = keepSpeed ? target.Gear : 0; fields.AddRange(GearFields(vehicle, physics, gearSet, rates)); }
             // fuel back to the saved point, only if LMU's fuel value still equals telemetry (physics is paused)
             tyreNote = "";
+            _heatWritten = _wearWritten = false; _heatNote = "";
             if (restoreTyres)
             {
                 double fuelNow = D(physics + FuelOffset, 1)[0];
@@ -744,6 +751,17 @@ namespace GhostCoach
                 else if (Math.Abs(fuelNow - pausedTel.mFuel) > 0.02) tyreNote += " Fuel skipped: LMU's fuel value didn't match telemetry.";
                 else fields.Add(new Field { Name = "fuel", Addr = physics + FuelOffset, Payload = BitConverter.GetBytes(target.Fuel) });
                 if (tyreNote == "") tyreNote = "FUEL";   // replaced after the reset with what telemetry shows
+                // tyre temperatures (every thermal node's 5 layers, the bulk temperature and the 7 channels: Inactive Reset's layout) and
+                // wear (every node's rubber depth and the wheel's wear value)
+                if (target.Heat == null) _heatNote = " Tyre temperatures and wear weren't saved with this point" + (target.HeatWhy != null ? " (" + target.HeatWhy + ")." : ".");
+                else
+                {
+                    var tyreFix = TyreFields(physics, target.Heat, pausedTel);
+                    _heatNote = tyreFix.Note;
+                    foreach (var f in tyreFix.Fields) f.Thermal = true;
+                    fields.AddRange(tyreFix.Fields);
+                    _heatWritten = tyreFix.Heat; _wearWritten = tyreFix.Wear;
+                }
             }
             // lap repair (Inactive Reset's DirectReset.LapRepair): drop the jumped partial lap, put the car in the last sector so the
             // next line crossing counts as a new lap (untimed), and the lap after that is timed again
@@ -757,6 +775,20 @@ namespace GhostCoach
                 fields.Add(new Field { Name = "sector", Addr = c + _m["LapSector"], Payload = BitConverter.GetBytes(2) });
                 fields.Add(new Field { Name = "lap counting", Addr = c + _m["LapCountFlag"], Payload = BitConverter.GetBytes(1) });
                 fields.Add(new Field { Name = "next lap counts", Addr = c + _m["LapCountFlag"] + 4, Payload = new byte[] { 1 } });
+            }
+            // track limits (GhostCoach research, not Inactive Reset): end a cut's evaluation / warning that's still running, the way LMU
+            // does when the car enters the garage. Otherwise the line crossing after the reset happens mid-evaluation and LMU makes that
+            // lap untimed too ("lap not counted").
+            _tlCleared = false;
+            if (_m.HasTrackLimits)
+            {
+                ulong c = Container(slot);
+                int tl = I32(c + _m["TrackLimitState"]);
+                if (tl >= 0 && tl <= 7 && tl != LmuMotion.TrackLimitIdle)
+                {
+                    fields.Add(new Field { Name = "track-limits state", Addr = c + _m["TrackLimitState"], Payload = BitConverter.GetBytes(LmuMotion.TrackLimitIdle) });
+                    _tlCleared = true;
+                }
             }
             foreach (var f in fields) RequireWritable(f.Addr, f.Payload.Length);
             return fields;
@@ -867,13 +899,21 @@ namespace GhostCoach
                 RequireReleased(paused, keepSpeed);
                 ulong vehicle, physics; ulong[] bodies;
                 var fields = Prepare(slot, Saved, keepSpeed, restoreTyres, paused, out vehicle, out physics, out bodies, out gearSet, out tyreNote);
-                // the state must hold still while paused
+                // the state must hold still while paused (if only tyre temperatures keep moving, they're left out instead)
                 var before = fields.Select(f => Read(f.Addr, f.Payload.Length)).ToList();
                 Thread.Sleep(25);
-                for (int i = 0; i < fields.Count; i++) if (!Read(fields[i].Addr, fields[i].Payload.Length).SequenceEqual(before[i])) throw new LmuResetRefused("LMU's physics state moved while paused.");
+                bool heatMoved = false;
+                for (int i = 0; i < fields.Count; i++)
+                    if (!Read(fields[i].Addr, fields[i].Payload.Length).SequenceEqual(before[i]))
+                    {
+                        if (!fields[i].Thermal) throw new LmuResetRefused("LMU's physics state moved while paused.");
+                        heatMoved = true;
+                    }
+                if (heatMoved) { fields.RemoveAll(f => f.Thermal); _heatWritten = _wearWritten = false; _heatNote = " Tyre temperatures and wear skipped: LMU kept changing them while paused."; }
                 Action boundary = () => { if (Read(pause, 1)[0] != 1 || Tel().mElapsedTime != frozen) throw new LmuResetRefused("LMU's pause ended during the reset."); };
                 started = true;
-                foreach (var f in fields) { boundary(); WriteVerified(f.Addr, f.Payload); }
+                int thermal = 0;
+                foreach (var f in fields) { if (!f.Thermal || thermal++ % 64 == 0) boundary(); WriteVerified(f.Addr, f.Payload); }
                 boundary();
                 foreach (var f in fields.Where(f => !f.Invalidation))
                     if (!CacheMatches(f.Payload, Read(f.Addr, f.Payload.Length), f.FloatSize)) throw new LmuResetRefused("The " + f.Name + " changed after writing.");
@@ -902,14 +942,15 @@ namespace GhostCoach
                         if (tyreNote == "FUEL")
                             tyreNote = Math.Abs(t.mFuel - Saved.Fuel) < 0.1 ? string.Format(" Fuel put back ({0:0.0} L).", t.mFuel)
                                 : string.Format(" Fuel was written but LMU shows {0:0.0} L (saved {1:0.0}).", t.mFuel, Saved.Fuel);
+                        if (_heatWritten || _wearWritten) _heatNote += HeatResult(Saved.Heat, t, _heatWritten, _wearWritten);
                     }
                     double dist = Math.Sqrt(Math.Pow(t.mPos.x - Saved.Pos[0], 2) + Math.Pow(t.mPos.y - Saved.Pos[1], 2) + Math.Pow(t.mPos.z - Saved.Pos[2], 2));
                     double sp = Math.Sqrt(t.mLocalVel.x * t.mLocalVel.x + t.mLocalVel.y * t.mLocalVel.y + t.mLocalVel.z * t.mLocalVel.z);
                     if (dist > 5 + el * (Math.Max(speed0, sp) + 10)) return "The reset was written, but the car didn't stay at the point (it moved " + dist.ToString("0") + " m).";
                     if (el >= 2)
                     {
-                        if (gearSet == int.MinValue) return "Reset done (gear not restored: " + (_m.GearProblem ?? "gearbox not found in this LMU version") + ").";
-                        string lap = tyreNote + (_m.HasLap ? "" : " Lap counting wasn't repaired (" + (_m.LapProblem ?? "not found") + "), so the next line crossing may not count.");
+                        if (gearSet == int.MinValue) return "Reset done (gear not restored: " + (_m.GearProblem ?? "gearbox not found in this LMU version") + ")." + (tyreNote == "FUEL" ? "" : tyreNote) + _heatNote + (_tlCleared ? " Track-limits warning cleared." : "");
+                        string lap = tyreNote + _heatNote + (_tlCleared ? " Track-limits warning cleared." : "") + (_m.HasLap ? "" : " Lap counting wasn't repaired (" + (_m.LapProblem ?? "not found") + "), so the next line crossing may not count.");
                         return (firstGear == gearSet ? "Reset done, in " + GearName(gearSet) + "." : "Reset done, but LMU showed " + GearName(firstGear) + " instead of " + GearName(gearSet) + ".") + lap;
                     }
                 }

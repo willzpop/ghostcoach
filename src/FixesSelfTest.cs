@@ -18,10 +18,57 @@ namespace GhostCoach
             string old = Controller.TestDataRoot;
             Controller.TestDataRoot = root;
             Directory.CreateDirectory(root);
-            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); }
+            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); }
             finally { Controller.TestDataRoot = old; }
             Console.WriteLine("Fixes selftest: " + (_fails == 0 ? "ok" : _fails + " failures"));
             return _fails;
+        }
+
+        /// Overlay positions (and every other setting) survive restarts: a save never leaves config.json half written, a damaged
+        /// config.json falls back to the save before it and is kept aside, and positions left of / above the main screen stay negative.
+        static void ConfigSaves(string root)
+        {
+            string old = Config.TestDir, dir = Path.Combine(root, "config");
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            Config.TestDir = dir;
+            try
+            {
+                string file = Path.Combine(dir, "config.json"), bak = file + ".bak";
+                var c = Config.Load();
+                Check(c.DeltaTextLeft == -1 && Config.LoadNote == null, "config: a first start loads the defaults quietly");
+                c.DeltaTextLeft = -900; c.DeltaTextTop = -40; c.FuelLeft = -308; c.FuelTop = 1103;
+                c.Save();
+                Check(File.Exists(file) && !File.Exists(bak), "config: first save");
+                c = Config.Load();
+                Check(c.DeltaTextLeft == -900 && c.DeltaTextTop == -40 && c.FuelLeft == -308 && c.FuelTop == 1103 && Config.LoadNote == null,
+                    "config: positions on a screen left of / above the main one come back");
+                c.FuelLeft = -400; c.Save();
+                Check(File.Exists(bak) && Config.Load().FuelLeft == -400, "config: the save before is kept as config.json.bak");
+                string text = File.ReadAllText(file);
+                File.WriteAllText(file, text.Substring(0, text.Length / 2));     // as if killed halfway through an old-style save
+                c = Config.Load();
+                Check(c.FuelLeft == -308 && c.DeltaTextLeft == -900 && Config.LoadNote != null && Config.LoadNote.Contains(".bak"),
+                    "config: a half-written config.json falls back to the save before (" + Config.LoadNote + ")");
+                Check(Directory.GetFiles(dir, "config.json.broken-*").Length == 1, "config: the damaged config.json is kept aside");
+                File.WriteAllText(file, "");
+                Check(Config.Load().FuelLeft == -308, "config: an empty config.json falls back too");
+                File.WriteAllText(file, "{"); File.WriteAllText(bak, "{");
+                c = Config.Load();
+                Check(c.FuelLeft != -308 && Config.LoadNote != null, "config: both damaged gives the defaults, with a note");
+                File.Delete(file); File.WriteAllText(bak, text);
+                Check(Config.Load().FuelLeft != -400 && Config.LoadNote == null, "config: no config.json at all is a first start, not a damaged one");
+                File.Delete(bak);
+                Directory.CreateDirectory(Path.Combine(dir, "old"));
+                File.WriteAllText(Path.Combine(dir, "old", "config.json"), text);
+                c = Config.Load();
+                Check(c.FuelLeft == -400 && Config.LoadNote != null && Config.LoadNote.Contains("now live in"), "config: the old config.json is taken over the first time");
+                c.FuelLeft = -500; c.Save();
+                Check(File.Exists(file) && Config.Load().FuelLeft == -500 && Config.LoadNote == null, "config: after that, its own config.json is used");
+                c = Config.Load(); c.Save(); c.Save();
+                Check(Directory.GetFiles(dir, "*.tmp").Length == 0, "config: no temporary files left behind");
+            }
+            catch (Exception ex) { Check(false, "config: " + ex.GetType().Name + ": " + ex.Message); }
+            finally { Config.TestDir = old; }
         }
 
         /// The LMU reset moves the whole car as one rigid piece: offsets between bodies keep their length and turn with the car.

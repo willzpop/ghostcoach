@@ -116,6 +116,77 @@ namespace GhostCoach
             if (pos == null) { Console.WriteLine("No telemetry position (are you on track, shared memory on?)."); return 1; }
             IntPtr h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, false, p.Id);
             if (h == IntPtr.Zero) { Console.WriteLine("Can't open the game for reading."); return 1; }
+            if (args.Length > 4 && args[2] == "vtdmg")
+            {
+                // vtdmg rva:off ... : every qword equal to exe+rva in private RW memory, and the 7 floats at hit+off
+                ulong ilo = (ulong)p.MainModule.BaseAddress.ToInt64();
+                var specs = args.Skip(3).Select(s => s.Split(new[] { (char)58 })).Select(x => new { vt = ilo + Convert.ToUInt64(x[0].Replace("0x", ""), 16), off = Convert.ToInt32(x[1].Replace("0x", ""), 16), name = x[0] + ":" + x[1] }).ToList();
+                var buf = new byte[0x1000000]; ulong a8 = 0; IntPtr got;
+                var sw = Stopwatch.StartNew();
+                while (a8 < 0x7FFFFFFF0000)
+                {
+                    MBI m; if (VirtualQueryEx(h, new IntPtr((long)a8), out m, new IntPtr(Marshal.SizeOf(typeof(MBI)))) == IntPtr.Zero) break;
+                    ulong next = m.BaseAddress + m.RegionSize;
+                    if (m.State == MEM_COMMIT && m.Type == 0x20000 && m.Protect == 0x04)
+                        for (ulong c = m.BaseAddress; c < next; c += 0x1000000)
+                        {
+                            int len = (int)Math.Min(0x1000000UL, next - c);
+                            if (!ReadProcessMemory(h, new IntPtr((long)c), buf, new IntPtr(len), out got)) continue;
+                            for (int o = 0; o + 8 <= (int)got; o += 8)
+                            {
+                                ulong v = BitConverter.ToUInt64(buf, o);
+                                foreach (var sp in specs)
+                                    if (v == sp.vt)
+                                    {
+                                        var fb = new byte[28]; ulong at = c + (ulong)o + (ulong)sp.off;
+                                        string fs = ReadProcessMemory(h, new IntPtr((long)at), fb, new IntPtr(28), out got) ? string.Join(" ", Enumerable.Range(0, 7).Select(i => BitConverter.ToSingle(fb, i * 4).ToString("G4"))) : "unreadable";
+                                        Console.WriteLine(string.Format("{0} hit 0x{1:X} -> 0x{2:X}: {3}", sp.name, c + (ulong)o, at, fs));
+                                    }
+                            }
+                        }
+                    a8 = next;
+                }
+                Console.WriteLine("scan " + sw.ElapsedMilliseconds + " ms");
+                CloseHandle(h); return 0;
+            }
+            if (args.Length > 3 && args[2] == "owner")
+            {
+                // where does addr live: exe-pointer qwords (likely vtables / object starts) in the 0x4000 bytes before it,
+                // and the car body objects (type exe+0x606B390) with their distance to it
+                ulong ad = Convert.ToUInt64(args[3].Replace("0x", ""), 16);
+                ulong ilo = (ulong)p.MainModule.BaseAddress.ToInt64(), ihi = ilo + (ulong)p.MainModule.ModuleMemorySize, vt = ilo + 0x606B390;
+                var b = new byte[0x4000]; IntPtr got;
+                if (ReadProcessMemory(h, new IntPtr((long)(ad - 0x4000)), b, new IntPtr(b.Length), out got))
+                    for (int o = 0; o + 8 <= (int)got; o += 8)
+                    {
+                        ulong v = BitConverter.ToUInt64(b, o);
+                        if (v >= ilo && v < ihi) Console.WriteLine(string.Format("  -0x{0:X}: exe+0x{1:X}", 0x4000 - o, v - ilo));
+                    }
+                MBI mm; if (VirtualQueryEx(h, new IntPtr((long)ad), out mm, new IntPtr(Marshal.SizeOf(typeof(MBI)))) != IntPtr.Zero)
+                    Console.WriteLine(string.Format("region 0x{0:X} size 0x{1:X} (addr at +0x{2:X})", mm.BaseAddress, mm.RegionSize, ad - mm.BaseAddress));
+                var buf = new byte[0x1000000]; ulong a8 = 0; var refs = new List<string>();
+                while (a8 < 0x7FFFFFFF0000)
+                {
+                    MBI m; if (VirtualQueryEx(h, new IntPtr((long)a8), out m, new IntPtr(Marshal.SizeOf(typeof(MBI)))) == IntPtr.Zero) break;
+                    ulong next = m.BaseAddress + m.RegionSize;
+                    if (m.State == MEM_COMMIT && m.Type == 0x20000 && m.Protect == 0x04)
+                        for (ulong c = m.BaseAddress; c < next; c += 0x1000000)
+                        {
+                            int len = (int)Math.Min(0x1000000UL, next - c);
+                            if (!ReadProcessMemory(h, new IntPtr((long)c), buf, new IntPtr(len), out got)) continue;
+                            for (int o = 0; o + 8 <= (int)got; o += 8)
+                            {
+                                ulong v = BitConverter.ToUInt64(buf, o);
+                                if (v == vt && BitConverter.ToDouble(buf, o + 0x48) > 1.5) refs.Add(string.Format("body 0x{0:X} mass {1:0.#} dist {2}", c + (ulong)o, BitConverter.ToDouble(buf, o + 0x48), (long)(ad - (c + (ulong)o))));
+                                if (v <= ad && ad - v < 0x3000 && v > 0x10000) refs.Add(string.Format("ptr at 0x{0:X} -> 0x{1:X} (addr-0x{2:X})", c + (ulong)o, v, ad - v));
+                            }
+                        }
+                    a8 = next;
+                }
+                foreach (var s in refs.Take(300)) Console.WriteLine(s);
+                Console.WriteLine(refs.Count + " refs");
+                CloseHandle(h); return 0;
+            }
             if (args.Length > 2 && args[2] == "dmgfind")
             {
                 // find 5 consecutive floats matching telemetry front, rear, left, right, centre (x100 or x1), needs non-zero damage
@@ -125,7 +196,9 @@ namespace GhostCoach
                 {
                     int off = (int)Marshal.OffsetOf(typeof(AcEvoGraphics), "car_damage");
                     tel = Enumerable.Range(0, 5).Select(i => va.ReadSingle(off + i * 4)).ToArray();
+                    if (args.Length > 3 && args[3] == "susp") tel = Enumerable.Range(5, 4).Select(i => va.ReadSingle(off + i * 4)).ToArray();
                 }
+                int nv = tel.Length;
                 Console.WriteLine("telemetry: " + string.Join(" ", tel.Select(x => x.ToString("G5"))));
                 if (tel.All(x => x == 0)) { Console.WriteLine("No damage to match."); CloseHandle(h); return 1; }
                 var buf = new byte[0x1000000]; ulong a8 = 0; int hits = 0;
@@ -142,7 +215,7 @@ namespace GhostCoach
                                 foreach (float sc in new[] { 100f, 1f })
                                 {
                                     bool ok = true;
-                                    for (int i = 0; i < 5 && ok; i++) { float v = BitConverter.ToSingle(buf, o + i * 4); if (!(Math.Abs(v - tel[i] * sc) <= 0.002f * sc)) ok = false; }
+                                    for (int i = 0; i < nv && ok; i++) { float v = BitConverter.ToSingle(buf, o + i * 4); if (!(Math.Abs(v - tel[i] * sc) <= 0.002f * sc)) ok = false; }
                                     if (!ok) continue;
                                     hits++;
                                     Console.WriteLine(string.Format("0x{0:X} (x{1}): {2}", c + (ulong)o, sc, string.Join(" ", Enumerable.Range(0, 7).Select(i => BitConverter.ToSingle(buf, o + i * 4).ToString("G5")))));
@@ -151,6 +224,33 @@ namespace GhostCoach
                     a8 = next;
                 }
                 Console.WriteLine(hits + " matches");
+                CloseHandle(h); return 0;
+            }
+            if (args.Length > 3 && args[2] == "zerosusp")
+            {
+                // Experimental: zero single floats that equal the live left-front suspension damage (x1 or x100)
+                if (game != "evo") { CloseHandle(h); return 1; }
+                string why = EvoReset.Problem(p); if (why != null) { Console.WriteLine(why); CloseHandle(h); return 1; }
+                float lf;
+                using (var mm = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\acevo_pmf_graphics", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read))
+                using (var va = mm.CreateViewAccessor(0, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+                    lf = va.ReadSingle((int)Marshal.OffsetOf(typeof(AcEvoGraphics), "car_damage") + 5 * 4);
+                if (!(lf > 0.001)) { Console.WriteLine("No suspension damage now."); CloseHandle(h); return 1; }
+                CloseHandle(h);
+                h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION | 0x0008 | 0x0020 | 0x0800, false, p.Id);
+                NtSuspendProcess(h);
+                try
+                {
+                    foreach (var s in args.Skip(3))
+                    {
+                        ulong ad = Convert.ToUInt64(s.Replace("0x", ""), 16); var b = new byte[4]; IntPtr got, wr;
+                        if (!ReadProcessMemory(h, new IntPtr((long)ad), b, new IntPtr(4), out got)) { Console.WriteLine(s + ": unreadable"); continue; }
+                        float v = BitConverter.ToSingle(b, 0);
+                        if (!(Math.Abs(v - lf) <= 2e-5f || Math.Abs(v - lf * 100) <= 2e-3f)) { Console.WriteLine(s + ": " + v + " no longer matches " + lf + ", skipped"); continue; }
+                        Console.WriteLine(s + ": was " + v + (WriteProcessMemory(h, new IntPtr((long)ad), new byte[4], new IntPtr(4), out wr) ? ", zeroed" : ", write failed"));
+                    }
+                }
+                finally { NtResumeProcess(h); }
                 CloseHandle(h); return 0;
             }
             if (args.Length > 3 && args[2] == "zerodmg")
@@ -291,6 +391,86 @@ namespace GhostCoach
                 Console.WriteLine(res.Count + " pointers into the range:"); foreach (var s in res) Console.WriteLine(s);
                 CloseHandle(h); return 0;
             }
+            if (args.Length > 3 && args[2] == "fullsnap")
+            {
+                // fullsnap X|R|Y : every private read-write chunk of EVO, saved twice (two full passes), plus the telemetry damage
+                // fullsnap diff : values steady within each phase that moved away from R in both X and Y
+                string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ghostcoach_full"); System.IO.Directory.CreateDirectory(dir);
+                string phase = args[3];
+                if (phase != "diff")
+                {
+                    using (var mm = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\acevo_pmf_graphics", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read))
+                    using (var va = mm.CreateViewAccessor(0, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+                    {
+                        int off = (int)Marshal.OffsetOf(typeof(AcEvoGraphics), "car_damage");
+                        string tl = string.Join(" ", Enumerable.Range(0, 9).Select(i => va.ReadSingle(off + i * 4).ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "tel_" + phase + ".txt"), tl); Console.WriteLine("telemetry damage: " + tl);
+                    }
+                    var buf = new byte[0x1000000]; long total = 0; var sw = Stopwatch.StartNew();
+                    foreach (string pass in new[] { "1", "2" })
+                    {
+                        ulong a8 = 0; IntPtr got;
+                        while (a8 < 0x7FFFFFFF0000)
+                        {
+                            MBI m; if (VirtualQueryEx(h, new IntPtr((long)a8), out m, new IntPtr(Marshal.SizeOf(typeof(MBI)))) == IntPtr.Zero) break;
+                            ulong next = m.BaseAddress + m.RegionSize;
+                            if (m.State == MEM_COMMIT && m.Type == 0x20000 && m.Protect == 0x04)
+                                for (ulong c = m.BaseAddress; c < next; c += 0x1000000)
+                                {
+                                    int len = (int)Math.Min(0x1000000UL, next - c);
+                                    if (!ReadProcessMemory(h, new IntPtr((long)c), buf, new IntPtr(len), out got) || (long)got <= 0) continue;
+                                    using (var fs = new System.IO.FileStream(System.IO.Path.Combine(dir, phase + pass + "_" + c.ToString("X") + ".bin"), System.IO.FileMode.Create)) fs.Write(buf, 0, (int)got);
+                                    total += (long)got;
+                                }
+                            a8 = next;
+                        }
+                        Console.WriteLine(string.Format("pass {0}: {1} MB so far, {2:0} s", pass, total >> 20, sw.Elapsed.TotalSeconds)); Console.Out.Flush();
+                    }
+                    CloseHandle(h); return 0;
+                }
+                Func<string, double[]> tel = ph => System.IO.File.ReadAllText(System.IO.Path.Combine(dir, "tel_" + ph + ".txt")).Split(new[] { (char)32 }).Select(s => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                double t1 = tel("X")[5], t2 = tel("Y")[5], want = t2 / t1;
+                Console.WriteLine(string.Format("susp LF: damaged {0:0.####}, repaired {1:0.####}, damaged {2:0.####}; ratio {3:0.####}", t1, tel("R")[5], t2, want));
+                var lin = new List<string>(); var mono = new List<string>(); int regions = 0;
+                foreach (var fx in System.IO.Directory.GetFiles(dir, "X1_*.bin"))
+                {
+                    string key = System.IO.Path.GetFileName(fx).Substring(3);
+                    var nm = new[] { "X1_", "X2_", "R1_", "R2_", "Y1_", "Y2_" }.Select(x => System.IO.Path.Combine(dir, x + key)).ToArray();
+                    if (nm.Any(x => !System.IO.File.Exists(x))) continue;
+                    regions++;
+                    var d = nm.Select(x => System.IO.File.ReadAllBytes(x)).ToArray(); int n = d.Min(x => x.Length);
+                    ulong rb = Convert.ToUInt64(System.IO.Path.GetFileNameWithoutExtension(key), 16);
+                    for (int o = 0; o + 4 <= n; o += 4)
+                    {
+                        uint x1 = BitConverter.ToUInt32(d[0], o), r1 = BitConverter.ToUInt32(d[2], o), y1 = BitConverter.ToUInt32(d[4], o);
+                        if (x1 == r1 || y1 == r1 || x1 != BitConverter.ToUInt32(d[1], o) || r1 != BitConverter.ToUInt32(d[3], o) || y1 != BitConverter.ToUInt32(d[5], o)) continue;
+                        float fx_ = BitConverter.ToSingle(d[0], o), fr = BitConverter.ToSingle(d[2], o), fy = BitConverter.ToSingle(d[4], o);
+                        Func<float, bool> ok = v => v == 0 || (Math.Abs(v) > 1e-6 && Math.Abs(v) < 1e6);
+                        if (ok(fx_) && ok(fr) && ok(fy))
+                        {
+                            double d1 = fx_ - fr, d2 = fy - fr;
+                            if (Math.Abs(d1) > 1e-7)
+                            {
+                                double ratio = d2 / d1;
+                                string s = string.Format("0x{0:X} f: repaired {1:G6} dmg {2:G6} dmg {3:G6} ratio {4:0.####}", rb + (ulong)o, fr, fx_, fy, ratio);
+                                if (Math.Abs(ratio - want) <= want * 0.01) lin.Add(s);
+                                else if (Math.Sign(d1) == Math.Sign(d2) && Math.Abs(d2) > Math.Abs(d1) && (fr == 0 || fr == 1 || fr == 100 || fr == -1)) mono.Add(s);
+                            }
+                        }
+                        if (o % 8 == 0 && o + 8 <= n)
+                        {
+                            double dx = BitConverter.ToDouble(d[0], o), dr = BitConverter.ToDouble(d[2], o), dy = BitConverter.ToDouble(d[4], o);
+                            Func<double, bool> okd = v => v == 0 || (Math.Abs(v) > 1e-9 && Math.Abs(v) < 1e7);
+                            if (okd(dx) && okd(dr) && okd(dy) && Math.Abs(dx - dr) > 1e-10 && Math.Abs((dy - dr) / (dx - dr) - want) <= want * 0.01 && BitConverter.ToUInt64(d[0], o) == BitConverter.ToUInt64(d[1], o))
+                                lin.Add(string.Format("0x{0:X} d: repaired {1:G8} dmg {2:G8} dmg {3:G8}", rb + (ulong)o, dr, dx, dy));
+                        }
+                    }
+                }
+                Console.WriteLine(string.Format("{0} chunks in all three; {1} change in step with the damage, {2} more that grow from 0/1/100:", regions, lin.Count, mono.Count));
+                foreach (var s in lin.Take(400)) Console.WriteLine("  LIN " + s);
+                foreach (var s in mono.Take(400)) Console.WriteLine("  MONO " + s);
+                CloseHandle(h); return 0;
+            }
             if (args.Length > 3 && args[2] == "snapdmg")
             {
                 // --mem-probe evo snapdmg A|B|diff. A/B: find the car's objects (bodies of type exe+0x606B390 over 100 kg), follow their
@@ -298,6 +478,29 @@ namespace GhostCoach
                 // diff: 4-byte values steady within A and within B but different between them (damaged A, repaired B).
                 string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ghostcoach_dmg"); System.IO.Directory.CreateDirectory(dir);
                 string phase = args[3];
+                if (phase == "diff4")
+                {
+                    // B damaged, C repaired (session restart), D damaged again: steady in each, B != C, D != C
+                    var res4 = new List<string>(); int both = 0;
+                    foreach (var fb1 in System.IO.Directory.GetFiles(dir, "B1_*.bin"))
+                    {
+                        string key = System.IO.Path.GetFileName(fb1).Substring(3);
+                        var nm = new[] { "B1_", "B2_", "C1_", "C2_", "D1_", "D2_" }.Select(x => System.IO.Path.Combine(dir, x + key)).ToArray();
+                        if (nm.Any(x => !System.IO.File.Exists(x))) continue;
+                        both++;
+                        var d = nm.Select(x => System.IO.File.ReadAllBytes(x)).ToArray();
+                        int n = d.Min(x => x.Length); ulong rb = Convert.ToUInt64(System.IO.Path.GetFileNameWithoutExtension(key), 16);
+                        for (int o = 0; o + 4 <= n; o += 4)
+                        {
+                            uint b1 = BitConverter.ToUInt32(d[0], o), b2 = BitConverter.ToUInt32(d[1], o), c1 = BitConverter.ToUInt32(d[2], o), c2 = BitConverter.ToUInt32(d[3], o), d1 = BitConverter.ToUInt32(d[4], o), d2 = BitConverter.ToUInt32(d[5], o);
+                            if (b1 != b2 || c1 != c2 || d1 != d2 || b1 == c1 || d1 == c1) continue;
+                            res4.Add(string.Format("0x{0:X}: float {1:G5} / {2:G5} / {3:G5}   int {4} / {5} / {6}", rb + (ulong)o, BitConverter.ToSingle(d[0], o), BitConverter.ToSingle(d[2], o), BitConverter.ToSingle(d[4], o), b1, c1, d1));
+                        }
+                    }
+                    Console.WriteLine(string.Format("{0} regions in all three; {1} values damaged / repaired / damaged:", both, res4.Count));
+                    foreach (var s in res4) Console.WriteLine("  " + s);
+                    CloseHandle(h); return 0;
+                }
                 if (phase == "diff3")
                 {
                     // A undamaged, B damaged, C after a session restart (repaired): steady in each, A == C, B different, A zero
@@ -366,7 +569,7 @@ namespace GhostCoach
                             int len = (int)Math.Min(0x1000000UL, next - c); IntPtr got;
                             if (!ReadProcessMemory(h, new IntPtr((long)c), buf, new IntPtr(len), out got)) continue;
                             for (int o = 0; o + 0x240 <= (int)got; o += 8)
-                                if (BitConverter.ToUInt64(buf, o) == vt && BitConverter.ToDouble(buf, o + 0x48) > 100) objs.Add(c + (ulong)o);
+                                if (BitConverter.ToUInt64(buf, o) == vt && BitConverter.ToDouble(buf, o + 0x48) > 100 || BitConverter.ToUInt64(buf, o) == ilo + 0x605B230) objs.Add(c + (ulong)o);
                         }
                     a8 = next;
                 }
@@ -398,7 +601,7 @@ namespace GhostCoach
                 }
                 long total = regions.Sum(r => (long)r.Value);
                 Console.WriteLine(string.Format("{0} chassis objects, {1} regions, {2} MB", objs.Count, regions.Count, total >> 20));
-                if (total > 1500L << 20) { Console.WriteLine("Too much to save; refusing."); CloseHandle(h); return 1; }
+                if (total > 3000L << 20) { Console.WriteLine("Too much to save; refusing."); CloseHandle(h); return 1; }
                 foreach (string tag in new[] { "1", "2" })
                 {
                     foreach (var r in regions)

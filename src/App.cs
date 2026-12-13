@@ -168,12 +168,36 @@ namespace GhostCoach
             CoachW = d.CoachW; CoachBoxH = d.CoachBoxH; CoachScale = 1.0; ShowPseudoDriver = true; ShowCoachOverlay = true;
         }
 
+        /// Selftest only: keep config.json in this folder instead of the real one.
+        public static string TestDir;
+
+        /// %APPDATA%\GhostCoach: the AC backup index, and where config.json was kept before it moved to Documents.
         public static string Dir
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GhostCoach"); }
         }
-        static string FilePath { get { return Path.Combine(Dir, "config.json"); } }
+        /// config.json lives in Documents\GhostCoach with GhostCoach's other data. In %APPDATA% it wasn't one file: a GhostCoach
+        /// started by a packaged app (the Claude desktop app, after a build) gets that app's private copy of AppData, so overlay
+        /// positions saved in one run weren't there in the next one started another way.
+        static string SettingsDir
+        {
+            get { return TestDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "GhostCoach"); }
+        }
+        static string FilePath { get { return Path.Combine(SettingsDir, "config.json"); } }
 
+        /// The old places config.json was saved: %APPDATA%\GhostCoach, and any packaged app's private copy of it.
+        static IEnumerable<string> OldFiles()
+        {
+            if (TestDir != null) { yield return Path.Combine(TestDir, "old", "config.json"); yield break; }
+            yield return Path.Combine(Dir, "config.json");
+            string[] pk = new string[0];
+            try { pk = Directory.GetDirectories(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages")); } catch { }
+            foreach (var d in pk) yield return Path.Combine(d, "LocalCache", "Roaming", "GhostCoach", "config.json");
+        }
+
+        /// The Garage 61 token in plain text, for use in memory only. [ScriptIgnore] keeps it out of config.json,
+        /// which holds only the encrypted TokenProtected (without it the serializer wrote the decrypted token too).
+        [ScriptIgnore]
         public string Token
         {
             get
@@ -189,51 +213,84 @@ namespace GhostCoach
             }
         }
 
+        /// Set by Load when config.json couldn't be used, for the log.
+        public static string LoadNote;
+
         public static Config Load()
         {
-            try
+            LoadNote = null;
+            // config.json; the first time, the newest of the old copies (see SettingsDir)
+            string main = FilePath;
+            if (!File.Exists(main))
             {
-                if (File.Exists(FilePath))
-                {
-                    string text = File.ReadAllText(FilePath);
-                    var c = new JavaScriptSerializer().Deserialize<Config>(text);
-                    var m = System.Text.RegularExpressions.Regex.Match(text, "\"LayoutVersion\":(\\d+)");
-                    int ver = m.Success ? int.Parse(m.Groups[1].Value) : 1;
-                    if (ver < 2) c.ShowCoach = false;                 // v2: coaching moved to its own overlay
-                    if (ver < 3)
-                    {
-                        // v3: reminders split into three, telemetry overlay + Garage 61 reference on in every session type
-                        foreach (var k in Kinds)
-                        {
-                            bool rem = c.SessionFeatures.Contains("Reminders:" + k);
-                            c.SessionFeatures.Remove("Reminders:" + k);
-                            if (rem) { c.SetFeature("RemindLimiter", k, true); c.SetFeature("RemindPitEntry", k, true); c.SetFeature("RemindAids", k, true); }
-                            c.SetFeature("TelemetryOverlay", k, true);
-                            c.SetFeature("AutoReference", k, true);
-                        }
-                    }
-                    if (ver < 4) foreach (var k in Kinds) c.SetFeature("SectorOverlay", k, true);   // v4: sector times
-                    if (ver < 5)
-                    {
-                        // v5: text lap delta, on everywhere, in every game's saved settings too
-                        foreach (var k in Kinds) c.SetFeature("DeltaText", k, true);
-                        if (c.Games != null)
-                            foreach (var g in c.Games.Values)
-                            {
-                                object sf;
-                                if (g != null && g.TryGetValue("SessionFeatures", out sf) && sf is System.Collections.IList)
-                                {
-                                    var l = (System.Collections.IList)sf;
-                                    foreach (var k in Kinds) if (!l.Contains("DeltaText:" + k)) l.Add("DeltaText:" + k);
-                                }
-                            }
-                    }
-                    c.LayoutVersion = 5;
-                    return c;
-                }
+                main = OldFiles().Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+                if (main == null) return new Config();      // a first start
             }
-            catch { }
+            // or the save before it (config.json.bak) when config.json can't be read. An unreadable config.json is copied aside
+            // first: starting on the defaults would otherwise overwrite it (overlay positions too) at the first save.
+            foreach (string path in new[] { main, main + ".bak" })
+            {
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        string text = ReadRetrying(path);
+                        var c = new JavaScriptSerializer().Deserialize<Config>(text);
+                        if (c == null) throw new InvalidDataException("it is empty");
+                        var m = System.Text.RegularExpressions.Regex.Match(text, "\"LayoutVersion\":(\\d+)");
+                        int ver = m.Success ? int.Parse(m.Groups[1].Value) : 1;
+                        if (ver < 2) c.ShowCoach = false;                 // v2: coaching moved to its own overlay
+                        if (ver < 3)
+                        {
+                            // v3: reminders split into three, telemetry overlay + Garage 61 reference on in every session type
+                            foreach (var k in Kinds)
+                            {
+                                bool rem = c.SessionFeatures.Contains("Reminders:" + k);
+                                c.SessionFeatures.Remove("Reminders:" + k);
+                                if (rem) { c.SetFeature("RemindLimiter", k, true); c.SetFeature("RemindPitEntry", k, true); c.SetFeature("RemindAids", k, true); }
+                                c.SetFeature("TelemetryOverlay", k, true);
+                                c.SetFeature("AutoReference", k, true);
+                            }
+                        }
+                        if (ver < 4) foreach (var k in Kinds) c.SetFeature("SectorOverlay", k, true);   // v4: sector times
+                        if (ver < 5)
+                        {
+                            // v5: text lap delta, on everywhere, in every game's saved settings too
+                            foreach (var k in Kinds) c.SetFeature("DeltaText", k, true);
+                            if (c.Games != null)
+                                foreach (var g in c.Games.Values)
+                                {
+                                    object sf;
+                                    if (g != null && g.TryGetValue("SessionFeatures", out sf) && sf is System.Collections.IList)
+                                    {
+                                        var l = (System.Collections.IList)sf;
+                                        foreach (var k in Kinds) if (!l.Contains("DeltaText:" + k)) l.Add("DeltaText:" + k);
+                                    }
+                                }
+                        }
+                        c.LayoutVersion = 5;
+                        if (path != main) LoadNote += " Settings loaded from config.json.bak (the save before) instead.";
+                        if (main != FilePath) LoadNote = (LoadNote != null ? LoadNote + " " : "") + "Settings now live in " + FilePath + " (copied from " + main + ").";
+                        return c;
+                    }
+                }
+                catch (Exception ex) { if (path == main) LoadNote = KeepBroken(path, ex); }
+            }
             return new Config();
+        }
+
+        static string ReadRetrying(string path)
+        {
+            for (int i = 0; ; i++)
+                try { return File.ReadAllText(path); }
+                catch (IOException) { if (i >= 9) throw; Thread.Sleep(100); }   // e.g. the GhostCoach that is closing still saving it
+        }
+
+        static string KeepBroken(string path, Exception ex)
+        {
+            string keep = path + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            try { File.Copy(path, keep, true); } catch { keep = null; }
+            return path + " couldn't be read (" + ex.Message + ")" + (keep != null ? "; it was kept as " + Path.GetFileName(keep) + "." : ".");
         }
 
         // Assetto Corsa mod backup (AcBackup): where backups go, and where Content Manager is
@@ -243,7 +300,7 @@ namespace GhostCoach
         // LMU active reset (experimental, offline without anti-cheat only): keys and wheel buttons
         public string LmuSetKey = "F6", LmuResetKey = "F7", LmuSetButton = "", LmuResetButton = "";
         public string EvoSetKey = "F6", EvoResetKey = "F7", EvoSetButton = "", EvoResetButton = "";
-        public bool EvoKeepSpeed = true;
+        public bool EvoKeepSpeed = true, EvoRepairDamage = true;
         public bool ResetSound = true, ResetToast = true;   // LMU / EVO reset: chime and on-screen text when a Set point / Reset works (or fails)
         public bool LmuKeepSpeed = false, LmuRestoreTyres = true;   // LMU reset: put the car back moving at the saved speed (experimental) instead of standing     // also keep the latest backup as ordinary files you can browse
 
@@ -254,8 +311,17 @@ namespace GhostCoach
         {
             if (ReadOnly) return;
             StoreLayout();
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(this));
+            Directory.CreateDirectory(SettingsDir);
+            // written whole to a temporary file, then swapped in: a crash or a kill during a save can't leave config.json half written
+            // (that used to load as all defaults, overlay positions included), and the save before stays as config.json.bak
+            string tmp = FilePath + "." + System.Diagnostics.Process.GetCurrentProcess().Id + ".tmp";
+            File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(this));
+            try
+            {
+                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, FilePath + ".bak", true);
+                else File.Move(tmp, FilePath);
+            }
+            catch (IOException) { File.Copy(tmp, FilePath, true); File.Delete(tmp); }   // config.json held open by another program
         }
     }
 
@@ -1111,6 +1177,7 @@ namespace GhostCoach
             Theme.Apply(app);
             var ctl = new Controller(Config.Load(), src);
             RenderGuard.Log = ctl.Log;
+            if (Config.LoadNote != null) ctl.Log(Config.LoadNote);
             var auto = src as AutoSimSource;
             if (auto != null) auto.Log = ctl.Log;
             // last line of defence: log UI errors instead of closing the app

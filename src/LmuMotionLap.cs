@@ -21,7 +21,36 @@ namespace GhostCoach
                 "3:41 8B 88 ?? ?? ?? ?? 8D 41 ?? 83 F9 02 44 0F 45 F0 B8 56 55 55 55 41 F7 EE 8B C2 C1 E8 1F 03 D0 8D 04 52 44 2B F0 41 FF C6",
                 "2:8B 97 ?? ?? ?? ?? 8D 42 ?? 8B CE 83 FA 02 0F 45 C8 89 8D ?? ?? ?? ?? 84 DB 74 ?? 80 BF ?? ?? ?? ?? 00 74 ?? F2 0F 10 05 ?? ?? ?? ??",
                 "3:44 8B 82 ?? ?? ?? ?? 33 C0 41 83 F8 02 41 8D 48 ?? 0F 45 C1 C3 CC CC CC CC CC CC CC CC CC CC CC 48 8D 05 ?? ?? ?? ?? C3" } },
+            // LMU's driving-standards (track limits) state per car: 5 = nothing pending; a cut starts an evaluation (0, 2, 3 ...) that
+            // shows "Off Track" / "Evaluating..." and makes a lap started during it untimed. GhostCoach research (Dec 2026), not Inactive
+            // Reset. The first pattern is LMU's own "mov dword [car+state], 5" when the car enters the garage: it must match.
+            { "TrackLimitState", new[] {
+                "17:80 8B ?? ?? ?? ?? 02 BA FF FF FF FF 48 8B CB C7 83 ?? ?? ?? ?? 05 00 00 00",
+                "2:8B 8E ?? ?? ?? ?? 8D 41 FE 0F 57 F6",
+                "2:83 BE ?? ?? ?? ?? 00 75 ?? E8 ?? ?? ?? ?? 48 8D 15",
+                "2:83 B8 ?? ?? ?? ?? 04 75 0B 83 B8 ?? ?? ?? ?? 06 0F 9E C0 C3",
+                "2:83 B8 ?? ?? ?? ?? 04 75 16 83 B8 ?? ?? ?? ?? 06 7F" } },
         };
+
+        /// The track-limits state LMU itself writes when the car goes to the garage: no evaluation, warning or penalty pending.
+        public const int TrackLimitIdle = 5;
+
+        static void DiscoverTrackLimits(byte[] image, Ranges ranges, Result res)
+        {
+            try
+            {
+                string s = LapSeeds["TrackLimitState"][0];
+                var clear = new A(s.Substring(s.IndexOf(':') + 1), 17, 4, "value", 21, false, null);
+                int at = Match(image, ranges, clear.Pattern, "TrackLimitState");
+                if (at < 0) throw new LmuMotionException("Can't find where LMU clears its track-limits state.");
+                uint v = SeedField(image, ranges, "TrackLimitState");
+                if (BitConverter.ToUInt32(image, at + 17) != v || v % 4 != 0 || v + 4 > res["ContainerStride"] || LapKeys.Any(k => res.F.ContainsKey(k) && res.F[k] == v))
+                    throw new LmuMotionException("The track-limits state doesn't fit the car layout.");
+                res.F["TrackLimitState"] = v;
+                res.Probes.Add(new KeyValuePair<ulong, string>((ulong)at, Hex(image, at, 16)));
+            }
+            catch (LmuMotionException ex) { res.TrackLimitProblem = ex.Message; }
+        }
 
         /// At least two readers must be found, each once, and agree (as ResolveField).
         static uint SeedField(byte[] image, Ranges ranges, string name)

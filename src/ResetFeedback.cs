@@ -40,7 +40,7 @@ namespace GhostCoach
                 try
                 {
                     if (_toast == null) _toast = new ResetToast();
-                    _toast.Flash(game + ": " + head, detail, ok, ok ? 1.6 : 4.0);
+                    _toast.Flash(game + "  \u00b7  " + head, detail, ok, ok ? 1.6 : 4.0);
                 }
                 catch { }
             }
@@ -113,6 +113,7 @@ namespace GhostCoach
     class ResetToast : Window
     {
         readonly TextBlock _head, _detail;
+        readonly System.Windows.Shapes.Ellipse _dot;
         readonly Border _box;
         readonly DispatcherTimer _hide;
 
@@ -127,17 +128,21 @@ namespace GhostCoach
             ShowActivated = false;
             ResizeMode = ResizeMode.NoResize;
             SizeToContent = SizeToContent.WidthAndHeight;
-            _head = new TextBlock { FontSize = 30, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center };
-            _detail = new TextBlock { FontSize = 18, Foreground = new SolidColorBrush(Color.FromRgb(0xE8, 0xE8, 0xE8)), HorizontalAlignment = HorizontalAlignment.Center,
-                TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 900, Margin = new Thickness(0, 4, 0, 0) };
-            var sp = new StackPanel();
-            sp.Children.Add(_head); sp.Children.Add(_detail);
-            _box = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(28, 14, 28, 16), BorderThickness = new Thickness(3), Child = sp };
+            // one compact line: coloured dot, what happened, then the detail dimmed; dark and see-through
+            _dot = new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 9, 0) };
+            _head = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+            _detail = new TextBlock { FontSize = 12.5, Foreground = new SolidColorBrush(Color.FromArgb(0xB4, 0xFF, 0xFF, 0xFF)), VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap, MaxWidth = 460, Margin = new Thickness(10, 0, 0, 0) };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(_dot); sp.Children.Add(_head); sp.Children.Add(_detail);
+            _box = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 7, 16, 8), BorderThickness = new Thickness(1),
+                Background = new SolidColorBrush(Color.FromArgb(0x78, 0x0C, 0x0E, 0x12)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)), Child = sp };
+            Opacity = 0;
             Content = _box;
             SourceInitialized += (s, e) => ClickThrough();
             SizeChanged += (s, e) => Place();
             _hide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) };
-            _hide.Tick += (s, e) => { _hide.Stop(); Hide(); };
+            _hide.Tick += (s, e) => { _hide.Stop(); Fade(0, 260); };
         }
 
         public void Flash(string head, string detail, bool ok, double seconds)
@@ -145,20 +150,27 @@ namespace GhostCoach
             _head.Text = head;
             _detail.Text = detail ?? "";
             _detail.Visibility = string.IsNullOrEmpty(detail) ? Visibility.Collapsed : Visibility.Visible;
-            _box.Background = new SolidColorBrush(ok ? Color.FromArgb(0xE0, 0x10, 0x5A, 0x2A) : Color.FromArgb(0xE8, 0x7A, 0x16, 0x16));
-            _box.BorderBrush = new SolidColorBrush(ok ? Color.FromRgb(0x3C, 0xD0, 0x6E) : Color.FromRgb(0xFF, 0x6A, 0x4A));
+            _dot.Fill = new SolidColorBrush(ok ? Color.FromRgb(0x4A, 0xDE, 0x80) : Color.FromRgb(0xF8, 0x71, 0x71));
             if (!IsVisible) Show();
             Place();
             KeepOnTop();
+            Fade(1, 120);
             _hide.Stop();
             _hide.Interval = TimeSpan.FromSeconds(seconds);
             _hide.Start();
         }
 
+        void Fade(double to, int ms)
+        {
+            var a = new System.Windows.Media.Animation.DoubleAnimation(to, TimeSpan.FromMilliseconds(ms));
+            if (to == 0) a.Completed += (s, e) => { if (Opacity == 0) Hide(); };
+            BeginAnimation(OpacityProperty, a);
+        }
+
         void Place()
         {
             Left = SystemParameters.PrimaryScreenWidth / 2 - ActualWidth / 2;
-            Top = SystemParameters.PrimaryScreenHeight * 0.16;
+            Top = SystemParameters.PrimaryScreenHeight * 0.12;
         }
 
         const int GWL_EXSTYLE = -20;

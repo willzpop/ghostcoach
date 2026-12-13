@@ -16,7 +16,7 @@ namespace GhostCoach
 
     static partial class LmuMotion
     {
-        public const int Version = 3;   // 2: gearbox and engine fields; 3: lap repair fields
+        public const int Version = 5;   // 2: gearbox and engine fields; 3: lap repair fields; 4: tyre inventory and thermal fields; 5: track-limits state
 
         /// One byte pattern: ?? = any byte. operand = where the value sits in the match, width 1 or 4.
         /// kind "value" reads the number, "rip" turns it into a module address, "lea-shl" decodes a stride.
@@ -231,8 +231,10 @@ namespace GhostCoach
             public ulong WheelCacheStride { get { return this["VehicleWheelRoad1"] - this["VehicleWheelRoad0"]; } }
             public ulong WheelResetMarker { get { return this["WheelRecordBase"] + this["WheelResetRelative"]; } }
             public bool HasGear { get { return GearSeeds.Keys.All(F.ContainsKey); } }
-            public string GearProblem, LapProblem;
+            public string GearProblem, LapProblem, TyreProblem, TrackLimitProblem;
             public bool HasLap { get { return LapKeys.All(F.ContainsKey); } }
+            public bool HasTyre { get { return TyreKeys.All(F.ContainsKey); } }
+            public bool HasTrackLimits { get { return F.ContainsKey("TrackLimitState"); } }
         }
 
         public static Result Discover(byte[] image, string hash)
@@ -290,6 +292,8 @@ namespace GhostCoach
             }
             catch (LmuMotionException ex) { res.GearProblem = ex.Message; }
             DiscoverLap(image, ranges, res);
+            DiscoverTyre(image, ranges, res);
+            DiscoverTrackLimits(image, ranges, res);
             return res;
         }
 

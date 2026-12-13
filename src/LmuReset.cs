@@ -140,6 +140,7 @@ namespace GhostCoach
                     if (cmd == "tyrenodes") { Console.WriteLine(r.FindTyreNodes()); return 0; }
                     if (cmd == "tyrearrays") { Console.WriteLine(r.DescribeTyreArrays()); return 0; }
                     if (cmd == "grid") { Console.WriteLine(r.GridReport()); return 0; }
+                    if (cmd == "tyres") { Console.WriteLine(r.TyreReport()); return 0; }
                     if (cmd == "values" || cmd == "values-paused")
                     {
                         int n = 10; if (args.Length > 2) int.TryParse(args[2], out n);
