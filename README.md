@@ -107,7 +107,7 @@ Set a point on track and jump back to it, to practise one corner or sector again
 - **AC EVO** (experimental, offline only): EVO is frozen for a split second while every part of the car (body, wheels, fuel tank) is put back, optionally keeping the speed it had.
 - **Feedback:** a short chime and a small pop-up over the game confirm each Set point / Reset, or say why it failed. Both can be switched off; *Test feedback* plays them.
 
-Tyres and damage aren't restored in LMU or EVO.
+In LMU the tyre temperatures and wear can be put back, but not damage; in EVO body damage can be repaired, but tyres aren't put back.
 
 ## Assetto Corsa backups
 
