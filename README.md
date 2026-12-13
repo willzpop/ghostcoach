@@ -1,12 +1,33 @@
 # GhostCoach
 
-Garage 61 reference laps + ghost + live coaching overlay for iRacing.
+A sim racing coach and toolbox for **iRacing, Le Mans Ultimate, Assetto Corsa, Assetto Corsa EVO and Automobilista 2**.
+It compares your driving with fast reference laps and coaches you live, and it also covers what you need around it:
+lap delta and sector times, fuel, tyres, setups, reminders, telemetry analysis, active reset and Assetto Corsa mod backups.
 
 ![overlay](docs/overlay.png)
 
-## What it does
+## Supported games
 
-1. **Detects your session.** It watches iRacing's telemetry (read-only). When you join a **Test Drive** it reads the car, track, track/air temperature, wetness and rubber level.
+GhostCoach notices which game is running and switches to it. Each game keeps its own settings and overlay layout; the game picker at the top of the main window shows the settings of one game at a time. All telemetry is read only (the active reset is the one exception, see below).
+
+| | iRacing | LMU | AC | AC EVO | AMS2 |
+|---|:-:|:-:|:-:|:-:|:-:|
+| Live coaching, delta, overlays | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Garage 61 reference laps and ghosts | ✓ | | | | |
+| Reference laps from other cars in the session | | ✓ | | | |
+| Sector times (iRacing has its own) | | ✓ | ✓ | ✓ | ✓ |
+| Tyre temperatures and advice | | ✓ | ✓ | | ✓ |
+| Setup advisor | ✓ | | | | |
+| Active reset | | ✓ | ✓ | ✓ | |
+| Mod / CSP / Content Manager backups | | | ✓ | | |
+
+- **LMU:** turn on *Enable Plugins* (Settings, Gameplay) so its shared memory is available. GhostCoach can also import LMU's own telemetry recordings (`UserData\Telemetry\*.duckdb`, needs `duckdb.dll`).
+- **AMS2:** set *Shared Memory* to *Project CARS 2* in Options, System.
+- Run every game **borderless or windowed**: exclusive full screen hides overlays. VR isn't supported.
+
+## Coaching against fast drivers (iRacing + Garage 61)
+
+1. **Detects your session.** It reads the car, track, track and air temperature, wetness and rubber level.
 2. **Builds a reference group from Garage 61.** It doesn't copy one alien's lap:
    - Searches Garage 61 laps for that car/track with telemetry, dry or wet to match your session.
    - Scores each lap by how close its conditions are to yours (track temp, air temp, wetness, rubber, age).
@@ -15,30 +36,94 @@ Garage 61 reference laps + ghost + live coaching overlay for iRacing.
    - Combines them into a **consensus lap**: the median speed, brake and throttle at every point of the lap.
    - For each corner it learns the **fast-driver window**: the range of brake points, minimum speeds, apexes, turn-in and throttle points across the group.
 3. **Installs a ghost.** It downloads the iRacing ghost file of the group member **closest to the median pace** into `Documents\iRacing\lapfiles\<track>\`, using the same naming as Garage 61's site. Optionally it also replaces your own `.olap`, after backing it up.
-4. **Live overlay:**
-   - Delta to the consensus lap.
-   - Your speed and pedal traces against the reference.
-   - The group's brake window, shaded.
-   - A countdown to the next brake point, with a tip drawn from your history (e.g. "brake later (~15 m)").
-   - A verdict after every corner, e.g. `T3 braked 17 m late (group 1145–1149 m) · min -6 km/h +0.17s`. A corner is only flagged when you're **outside what the fast drivers do**.
-5. **Analyses your laps over time.** Every lap's corner metrics are stored per car/track. The control window ranks your recurring mistakes by time lost: braking early, over-slowing, early apex, late throttle, inconsistent brake points. It also shows whether each one is improving.
+4. **Coaches you live** (see the overlays below) and **judges every corner** against the group's window. A corner is only flagged when you're **outside what the fast drivers do**.
 
-Without a token, it uses your own best lap as the reference, and you can load any telemetry CSV by hand.
+Without a Garage 61 token it uses your own best lap as the reference, and you can load any telemetry CSV by hand. In the other games the reference is your own best lap, or (LMU) the fastest clean lap of another driver in your class.
 
-## Overlays and views
+## References
+
+- **Reference page:** every lap you can compare against for this car and track, with driver, iRating, conditions, setup and date. Pick one or several.
+- **Suggested reference:** GhostCoach recommends the laps that suit how you drive: closest to your racing line, brake points, gears and corner speeds, weighted by how consistent you are.
+- **Matching conditions:** wet sessions use wet laps only and dry sessions dry laps only.
+- **LMU field laps:** LMU shares every car's telemetry, so GhostCoach records the fastest clean lap of each driver in your class during the session and offers it as a reference.
+
+## Overlays
+
+All overlays are click-through and stay above the game. Which overlays run in which session types (practice, qualifying, race...) is set on the **Sessions** page.
 
 | | |
 |---|---|
-| **Coach overlay**: one big instruction: `BRAKE 86 m` counting down to the group's brake point, then `THROTTLE 40 m` to where they're back on power. Your history tip sits under it. The pseudo driver shows the group's steering and pedals at this exact spot (shaded) under yours (solid). The previous corner's feedback is in small text at the bottom. | ![coach](docs/coach_brake.png) |
+| **Coach overlay**: one big instruction: `BRAKE 86 m` counting down to the group's brake point, then `THROTTLE 40 m` to where they're back on power. Your history tip sits under it. The pseudo driver shows the group's steering and pedals at this exact spot (shaded) under yours (solid). The previous corner's feedback is in small text at the bottom, and reminders and tyre tiles show here too. | ![coach](docs/coach_brake.png) |
 | **Telemetry overlay**: delta; speed and inputs with the reference as a **shaded area** and you as a **thick line**; shaded group brake windows. | ![telemetry](docs/overlay.png) |
 
-**Track map & charts** (button in the main window): the track drawn from Garage 61's GPS data, with every corner numbered and coloured by the time you lose there. A ranked list shows the biggest losses. Click a corner to see your brake point on each lap against the fast drivers' window, your minimum speed against theirs, and time lost per lap.
+- **Lap delta**: just the time, like iRacing's own: `+0.24` in red, `-0.31` in green, near the middle of the screen. Against the reference, your optimal lap (all-time or this session's best sectors) or your best lap. A key or wheel button switches between them.
+- **Sector times**: each sector's time and its delta to your best, coloured like iRacing's timing (purple = all-time best, green = session best, yellow = slower), plus your optimal lap. Kept per car and track, separately for wet and dry. iRacing's own sector lines are reused in the other games, so Spa has the same 4 sectors everywhere.
+- **Fuel overlay**: what to add at your stop (or how much is spare), fuel per lap, laps of fuel and laps to go.
+
+**Edit mode:** press **Ctrl+Shift+O** (works while the game has focus) or use the **Edit overlays** switch. Drag to move, drag a section's bottom edge to resize it, drag the right edge to change the width, then press Ctrl+Shift+O again. Layouts are saved per game.
+
+## Telemetry analysis
+
+**Track map & charts** (button in the main window): the track drawn from GPS data, with every corner numbered and coloured by the time you lose there. A ranked list shows the biggest losses (corner plus the straight after it). Click a corner to see your brake point on each lap against the fast drivers' window, your minimum speed against theirs, and time lost per lap. Drag on the telemetry to measure a section; scroll to zoom.
 
 ![patterns](docs/patterns.png)
 
-**Audio** (off by default):
+- **Your patterns:** every lap's corner metrics are stored per car and track. GhostCoach ranks your recurring mistakes by time lost (braking early, over-slowing, early apex, late throttle, inconsistent brake points, too much steering lock, sawing at the wheel) and shows whether each one is improving.
+- **Racing line:** iRacing's live telemetry has no position, so the map uses your iRacing telemetry files (`.ibt`), which do. LMU recordings work too. Choose which sessions count on the **Laps** page.
+- **Laps page:** delete laps you don't want in your patterns, best lap and saved traces.
+
+## Fuel
+
+The fuel calculator learns your fuel per lap from green-flag laps (saved per car and track), predicts use for the current conditions, works out how many laps are left from the leader's position and pace, and warns when an extra lap is likely or possible.
+
+## Reminders
+
+Shown on the coach overlay, and spoken if *Speak reminders* is on:
+- **Pit limiter:** still off on pit road, or not yet on as you approach the pit entry.
+- **Pit entry:** when you need to pit this lap, a countdown to your pit entry point (learned from your own stops).
+- **ABS / TC:** traction control switched off, or ABS / TC turned to 0 after being on.
+
+## Tyres (LMU, AC and AMS2)
+
+Live tyre temperatures on the coach overlay, and advice after each lap from the average inside / middle / outside temperatures, carcass temperature and pressure of each tyre:
+- **window:** cold or overheating (set the grip window per car on the Settings page),
+- **balance:** fronts hotter than rears or the other way round,
+- **camber:** inside edge against outside edge,
+- **pressure:** middle of the tread against its edges.
+
+## Setup advisor (iRacing)
+
+- **Loaded setup:** the values iRacing has loaded right now, as on the garage screen.
+- **Suggestions:** setup changes from how you drive compared with the fast drivers, plus tyre temperatures. Make them in iRacing's garage and save the setup under a new name.
+- **Setups you've driven here:** read from your `.ibt` files: which setup you used in each session and your best clean lap with it.
+- **Setup files:** your setups folder for this car, including Garage 61 synced folders, newest first.
+
+## Active reset (AC, LMU, AC EVO)
+
+Set a point on track and jump back to it, to practise one corner or sector again and again. Set point and Reset each take a key or a wheel button.
+
+- **Assetto Corsa** (single player, Custom Shaders Patch): GhostCoach installs a small CSP Lua app, *GhostCoach Active Reset*, which saves and restores the car with CSP's physics API. The speed, heading and gear come back too.
+- **Le Mans Ultimate** (experimental, offline Practice without Easy Anti-Cheat only): LMU's physics is paused, the whole car is moved in the game's memory and checked, then the game resumes (the method of [Inactive Reset](https://github.com/kyraws/inactive-reset)). The gear, revs and fuel can be put back, and lap counting is repaired. Use **Start LMU offline** to launch it without anti-cheat; if anti-cheat is running anywhere, reset stays off and touches nothing.
+- **AC EVO** (experimental, offline only): EVO is frozen for a split second while every part of the car (body, wheels, fuel tank) is put back, optionally keeping the speed it had.
+- **Feedback:** a short chime and a small pop-up over the game confirm each Set point / Reset, or say why it failed. Both can be switched off; *Test feedback* plays them.
+
+Tyres and damage aren't restored in LMU or EVO.
+
+## Assetto Corsa backups
+
+Back up your mod cars and tracks, Custom Shaders Patch, apps, weather and post-processing filters, AC settings and Content Manager, and go back to any earlier backup:
+- Each file is stored once, compressed and named by its content, so a new backup only adds what changed.
+- Point the backup folder at Google Drive for desktop's *My Drive* to keep it in the cloud.
+- Kunos' own content is left out (Steam can always restore it).
+- Restoring puts every file back as it was; files added since then are moved to a *restore leftovers* folder, never deleted.
+
+## Audio
+
+All off by default:
 - **Brake countdown beeps:** two ticks, then a high tone at the brake point. They're timed by speed, so they're always ~1 s and ~0.5 s out.
-- **Voice feedback:** after a corner that needs work only, e.g. "Turn 3, brake 15 metres earlier".
+- **Throttle beep:** two quick high blips where the fast drivers are back on power.
+- **Voice feedback:** after a corner that needs work only, e.g. "Turn 3, brake 15 metres earlier". Choose between Windows' classic and modern voices.
+- **Spoken reminders:** the reminders above, read out.
 
 ## Setup
 
@@ -49,8 +134,8 @@ Without a token, it uses your own best lap as the reference, and you can load an
    `duckdb.dll` (DuckDB v1.5.6, Windows x64, from duckdb.org / DuckDB's GitHub releases) isn't in the repository: put it next to `GhostCoach.exe`. It's only needed for LMU's telemetry files.
 2. Run `GhostCoach.exe`.
 3. Get a **Garage 61 personal access token** (garage61.net → Developer). Paste it in, then click **Save** and **Test**. The token is stored encrypted for your Windows user.
-4. Run iRacing in **borderless/windowed** mode. Exclusive fullscreen hides overlays, and VR isn't supported.
-5. Join a Test Drive. The log shows the group it picked and why.
+4. Run the game in **borderless/windowed** mode. Exclusive fullscreen hides overlays, and VR isn't supported.
+5. In iRacing, join a Test Drive: the log shows the group it picked and why. In the other games, just drive.
 6. Press **Ctrl+Shift+O** to edit the overlay. This works even while iRacing has focus, or use the **Edit overlay** checkbox.
    - Drag anywhere to move it.
    - Drag the orange handle under a section to resize it.
@@ -59,7 +144,7 @@ Without a token, it uses your own best lap as the reference, and you can load an
    - Use the **Sections** checkboxes to hide Delta, Speed, Inputs or Coach, and **Scale** to zoom the whole overlay.
    - **Reset layout** restores the defaults. The layout is saved automatically.
 
-## Without API access (while your token request is pending)
+## Garage 61 without API access (while your token request is pending)
 
 1. Join the session in iRacing so GhostCoach knows the car and track.
 2. On the Garage 61 website, find 3–5 laps for that car and track that are:
@@ -80,12 +165,6 @@ With no CSVs, the reference is your own best lap. It updates every time you set 
   - If the API returns fewer than 2 drivers, it falls back to a single lap.
 - iRacing can't be told to load a ghost automatically. The file is put in place, and you select it in iRacing's ghost/reference lap list.
 - Garage 61's CSV columns aren't formally documented. The parser matches common column names and logs the header it saw. If parsing fails, send the header line from the log.
-
-## Bloops
-
-I couldn't find a documented import format for Bloops. The overlay covers the same job: delta plus traces against a reference.
-
-Every downloaded reference CSV is kept in `Documents\GhostCoach\reference\<car>\<track>\` if you want to load them in Bloops or another tool by hand.
 
 ## Files
 
