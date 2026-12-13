@@ -1,0 +1,424 @@
+// Selftest for: the pit limiter reminder around pit exit, corner verdicts that include the following straight,
+// and sector timing (bests, optimal lap, clean / not clean sectors, learned sector lines).
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+
+namespace GhostCoach
+{
+    public static class FixesSelfTest
+    {
+        static int _fails;
+        static void Check(bool ok, string what) { if (!ok) { Console.WriteLine("FAIL: " + what); _fails++; } }
+
+        public static int Run(string root)
+        {
+            _fails = 0;
+            string old = Controller.TestDataRoot;
+            Controller.TestDataRoot = root;
+            Directory.CreateDirectory(root);
+            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); }
+            finally { Controller.TestDataRoot = old; }
+            Console.WriteLine("Fixes selftest: " + (_fails == 0 ? "ok" : _fails + " failures"));
+            return _fails;
+        }
+
+        /// The LMU reset moves the whole car as one rigid piece: offsets between bodies keep their length and turn with the car.
+        static void LmuResetMaths()
+        {
+            Func<double, double[]> yaw = a => new[] { Math.Cos(a), 0, Math.Sin(a), 0, 1, 0, -Math.Sin(a), 0, Math.Cos(a) };
+            var oldMat = yaw(0.3); var newMat = yaw(0.3 + Math.PI / 2);
+            var oldPos = new[] { 100.0, 5, 200 }; var newPos = new[] { -50.0, 7, 30 };
+            // a body 1.2 m to the side and 0.4 m down from the car, turned with it
+            var off = new[] { 1.2, -0.4, 0.5 };
+            var bodyPos = new double[3]; for (int r = 0; r < 3; r++) { bodyPos[r] = oldPos[r]; for (int c = 0; c < 3; c++) bodyPos[r] += oldMat[r * 3 + c] * off[c]; }
+            var b = new LmuPoseReset.Body { Pos = bodyPos, Mat = oldMat, Vel = new[] { 0.0, 0, -20 }, Mom = new[] { 0.0, 0, 0 }, InvDiag = new[] { 1.0, 2, 3 } };
+            var t = LmuPoseReset.Transform(b, oldPos, oldMat, newPos, newMat);
+            var want = new double[3]; for (int r = 0; r < 3; r++) { want[r] = newPos[r]; for (int c = 0; c < 3; c++) want[r] += newMat[r * 3 + c] * off[c]; }
+            Check(Enumerable.Range(0, 3).All(i => Math.Abs(t.Pos[i] - want[i]) < 1e-9), "LMU reset keeps a body's offset from the car");
+            Check(Enumerable.Range(0, 9).All(i => Math.Abs(t.Mat[i] - newMat[i]) < 1e-9), "LMU reset turns a body with the car");
+            Check(Math.Abs(Math.Sqrt(t.Vel.Sum(v => v * v)) - 20) < 1e-9, "LMU reset keeps speed magnitude when rotating velocity");
+            // identity move changes nothing
+            var same = LmuPoseReset.Transform(b, oldPos, oldMat, oldPos, oldMat);
+            Check(Enumerable.Range(0, 3).All(i => Math.Abs(same.Pos[i] - bodyPos[i]) < 1e-12), "LMU reset with no move leaves the body alone");
+            // a reflected or skewed orientation is refused
+            bool refused = false;
+            try { LmuPoseReset.RequireRotation(new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, -1 }); } catch (LmuResetRefused) { refused = true; }
+            Check(refused, "LMU reset refuses a reflected orientation");
+            // wheel spin matches the road speed: 40 m/s on a 0.34 m wheel
+            double rate; double[] mom;
+            LmuPoseReset.WheelOmega(-40, 0.34, newMat, new[] { 1.0, 1, 1 }, out rate, out mom);
+            Check(Math.Abs(rate + 40 / 0.34) < 1e-9, "LMU reset wheel rate from speed");
+            // gear: 4th (ratio 5) at wheels turning -100 rad/s gives 500 rad/s engine, clutch in; standing in neutral idles with clutch out
+            double om, cl;
+            LmuPoseReset.GearTarget(4, 6, 5, new[] { -100.0, -100, -100, -100 }, 0, 80, 900, out om, out cl);
+            Check(Math.Abs(om - 500) < 1e-9 && cl == 0, "LMU reset engine revs for the saved gear");
+            LmuPoseReset.GearTarget(0, 6, 0, new double[4], 0, 80, 900, out om, out cl);
+            Check(om == 80 && cl == 1, "LMU reset neutral idles");
+            bool over = false;
+            try { LmuPoseReset.GearTarget(1, 6, 12, new[] { -100.0, -100, -100, -100 }, 0, 80, 900, out om, out cl); } catch (LmuResetRefused) { over = true; }
+            Check(over, "LMU reset refuses a gear that would over-rev");
+            // GhostCoach refuses outright while EAC runs; with no LMU handle this only checks the call works
+            Check(LmuPoseReset.AntiCheatProblem(null) == (LmuReset.AntiCheatRunning() ? LmuPoseReset.AntiCheatProblem(null) : null), "LMU anti-cheat check");
+        }
+
+        static bool Has(Reminders r, string key) { return r.Active.Any(x => x.Key == key); }
+
+        static void Ams2()
+        {
+            // offsets worked out by hand from Reiza's SharedMemory.h v14 (4-byte alignment, bool = 1 byte)
+            var want = new System.Collections.Generic.Dictionary<string, int>
+            {
+                { "mParticipantInfo", 28 }, { "mUnfilteredThrottle", 6428 }, { "mCarName", 6444 }, { "mTrackLocation", 6576 }, { "mTrackLength", 6704 },
+                { "mNumSectors", 6708 }, { "mLapInvalidated", 6712 }, { "mBestLapTime", 6716 }, { "mCurrentTime", 6724 }, { "mEventTimeRemaining", 6740 },
+                { "mPitMode", 6808 }, { "mCarFlags", 6816 }, { "mFuelLevel", 6840 }, { "mSpeed", 6848 }, { "mSteering", 6872 }, { "mGear", 6876 },
+                { "mAntiLockActive", 6888 }, { "mBoostAmount", 6904 }, { "mTerrain", 7008 }, { "mTyreCarcassTemp", 7232 }, { "mTrackTemperature", 7296 },
+                { "mRainDensity", 7300 }, { "mSequenceNumber", 7320 }, { "mAirPressure", 7372 }, { "mCurrentSector1Times", 7408 }, { "mLapsInvalidated", 9456 },
+                { "mCarNames", 11056 }, { "mTranslatedTrackLocation", 19252 }, { "mTyreCompound", 19388 }, { "mSnowDensity", 20572 },
+                { "mSessionDuration", 20576 }, { "mTyreTempLeft", 20584 }, { "mAntiLockSetting", 20660 }, { "mTractionControlSetting", 20664 },
+                { "mClutchOverheated", 20684 }, { "mYellowFlagState", 20688 }, { "mLaunchStage", 20696 }
+            };
+            foreach (var kv in want)
+            {
+                int got = Sims.Off<Ams2Shared>(kv.Key);
+                Check(got == kv.Value, "AMS2 offset " + kv.Key + " " + got + " (want " + kv.Value + ")");
+            }
+            Check(Sims.Size<Ams2Participant>() == 100 && Sims.Size<Ams2Shared>() == 20700, "AMS2 sizes " + Sims.Size<Ams2Participant>() + " / " + Sims.Size<Ams2Shared>());
+
+            // decode a synthetic map
+            var buf = new byte[Ams2Source.Size];
+            var s = Sims.Get<Ams2Shared>(buf, 0);
+            s.mVersion = 14; s.mGameState = 2; s.mSessionState = 1; s.mViewedParticipantIndex = 0; s.mNumParticipants = 1;
+            s.mParticipantInfo[0].mName = Sims.Bytes("Test Driver", 64);
+            s.mParticipantInfo[0].mCurrentLapDistance = 1000; s.mParticipantInfo[0].mCurrentSector = 1; s.mParticipantInfo[0].mLapsCompleted = 2;
+            s.mParticipantInfo[0].mWorldPosition = new float[] { 10, 0, 20 };
+            s.mCarName = Sims.Bytes("Formula Classic", 64); s.mTrackLocation = Sims.Bytes("Interlagos", 64); s.mTrackVariation = Sims.Bytes("GP", 64);
+            s.mTrackLength = 4000; s.mNumSectors = 3; s.mCurrentTime = 30; s.mSpeed = 50; s.mThrottle = 1; s.mGear = 4;
+            s.mFuelLevel = 0.5f; s.mFuelCapacity = 100; s.mCarFlags = 8; s.mAntiLockSetting = 3; s.mTractionControlSetting = -1;
+            s.mTrackTemperature = 30; s.mAmbientTemperature = 20; s.mRainDensity = 0.6f; s.mSequenceNumber = 2;
+            s.mTerrain = new uint[] { 7, 7, 7, 0 };
+            s.mTyreTempLeft = new float[] { 80, 81, 82, 83 }; s.mTyreTempCenter = new float[] { 85, 85, 85, 85 }; s.mTyreTempRight = new float[] { 90, 91, 92, 93 };
+            s.mTyreCarcassTemp = new float[] { 363.15f, 363.15f, 363.15f, 363.15f }; s.mAirPressure = new float[] { 26, 26, 26, 26 };
+            Sims.Put(buf, 0, s);
+            var st = new Ams2State();
+            var f = Ams2Source.Decode(buf, st, 10);
+            Check(f != null && f.Connected && f.OnTrack && f.Sim == Sims.Ams2, "AMS2 connected and on track");
+            Check(Math.Abs(f.Pct - 0.25) < 1e-6 && f.Speed == 50 && f.Gear == 4 && Math.Abs(f.FuelLevel - 50) < 1e-6, "AMS2 pct / speed / gear / fuel");
+            Check(f.PitLimiter && f.AbsSetting == 3 && double.IsNaN(f.TcSetting), "AMS2 limiter and aid levels");
+            Check(f.Surface == 0 && f.SectorIndex == 1 && f.SectorCount == 3 && f.LapCompleted == 2, "AMS2 off track, sector, laps");
+            Check(f.TyreO[0] == 80 && f.TyreI[0] == 90 && f.TyreI[1] == 81 && f.TyreO[1] == 91 && Math.Abs(f.TyreCarcass[0] - 90) < 0.01 && Math.Abs(f.TyrePress[0] - 179.26) < 0.1, "AMS2 tyres");
+            Check(f.Cond.IsWet && f.Yaml != null && f.Yaml.Contains("Sim: ams2") && f.Yaml.Contains("Interlagos"), "AMS2 conditions and session info");
+            var ctx = SessionContext.Parse(f.Yaml ?? "", f.SessionNum);
+            Check(ctx.Sim == Sims.Ams2 && ctx.CarName == "Formula Classic" && Math.Abs(ctx.TrackLengthM - 4000) < 1, "AMS2 session names");
+            Check(Ams2Source.Decode(buf, st, 10.01) == null, "AMS2: same sequence gives no frame");
+            // a sector value equal to the count means the game counts from 1
+            s.mSequenceNumber = 4; s.mParticipantInfo[0].mCurrentSector = 3; Sims.Put(buf, 0, s);
+            var g = Ams2Source.Decode(buf, st, 11);
+            Check(g.SectorIndex == 2, "AMS2 one-based sectors");
+            s.mGameState = 0; s.mSequenceNumber = 6; Sims.Put(buf, 0, s);
+            Check(!Ams2Source.Decode(buf, new Ams2State(), 1).Connected, "AMS2 exited = not connected");
+            Check(Sims.HasAidLevels(Sims.Ams2) && SectorTimer.Supported(Sims.Ams2) && Sims.SimFromFolder("sim-ams2") == Sims.Ams2, "AMS2 feature switches");
+        }
+
+        static void Limiter()
+        {
+            var cfg = new Config { ReadOnly = true };
+            var rem = new Reminders(cfg);
+            var ctx = new SessionContext { Sim = Sims.IRacing, TrackDir = "testring", TrackLengthM = 4000, PitLimitKph = 60 };
+            Func<string, bool> on = k => true;
+            Func<double, double, bool, bool, int, Frame> F = (pct, kph, pit, lim, surf) =>
+                new Frame { Connected = true, OnTrack = true, Pct = pct, Speed = kph / 3.6, OnPitRoad = pit, Surface = surf, EngineWarnings = lim ? 0x10 : 0 };
+
+            // drive in: on track, then pit road with the limiter on (learns the pit entry at 0.60)
+            rem.Process(F(0.55, 200, false, false, 3), ctx, null, on);
+            rem.Process(F(0.60, 60, true, true, 3), ctx, null, on);
+            Check(!Has(rem, "limiter"), "limiter on in the pit lane: no warning");
+            // at the pit exit line: limiter switched off while the sim still says "pit lane", already speeding up
+            rem.Process(F(0.64, 90, true, false, 3), ctx, null, on);
+            Check(!Has(rem, "limiter"), "limiter switched off at the pit exit: no PIT LIMITER OFF");
+            // out of the pit lane on the blend line, reported as "approaching pits" (iRacing / LMU)
+            for (double p = 0.65; p < 0.80; p += 0.01)
+            {
+                rem.Process(F(p, 150, false, false, 2), ctx, null, on);
+                Check(!Has(rem, "limiter-soon"), "no 'limiter on' reminder after leaving the pits (pct " + p.ToString("0.00", CultureInfo.InvariantCulture) + ")");
+            }
+            Check(Math.Abs(rem.PitEntryPct - 0.60) < 0.001, "pit entry not re-learned on the pit exit (" + rem.PitEntryPct + ")");
+            // next lap: really approaching the pit entry
+            rem.Process(F(0.50, 250, false, false, 3), ctx, null, on);
+            rem.Process(F(0.58, 200, false, false, 2), ctx, null, on);
+            Check(Has(rem, "limiter-soon"), "reminder before the pit entry still works");
+            // a new pit visit without the limiter: still warned
+            rem.Process(F(0.60, 120, true, false, 3), ctx, null, on);
+            Check(Has(rem, "limiter"), "limiter never switched on in the pit lane: PIT LIMITER OFF");
+        }
+
+        static void Verdicts()
+        {
+            var c = new Corner { Number = 4, Braked = true };
+            CornerAnalyzer.Sev sev;
+            // overdriven: 0.10 s faster through the corner, 0.25 s slower on the straight after it
+            var x = new CornerResult { TimeLoss = -0.10, ZoneLoss = 0.15, ExitKph = -7, MinSpeedKph = 0, BrakeM = 0 };
+            string v = CornerAnalyzer.Verdict(c, x, out sev);
+            Console.WriteLine("  verdict, overdriven: " + v);
+            Check(sev != CornerAnalyzer.Sev.Good && v.Contains("Lost 0.15") && !v.Contains("good") && v.Contains("exit"), "corner gain lost on the straight isn't called good");
+            Check(CornerAnalyzer.Spoken(c, x).Length > 0, "spoken cue for an exit loss");
+            // a real gain that holds down the straight
+            var y = new CornerResult { TimeLoss = -0.10, ZoneLoss = -0.12, ExitKph = 2 };
+            v = CornerAnalyzer.Verdict(c, y, out sev);
+            Check(sev == CornerAnalyzer.Sev.Good && v.Contains("Gained 0.12"), "real gain still called good: " + v);
+            // full-lap records (no live judge point) use the straight loss too
+            var z = new CornerResult { TimeLoss = -0.05, StraightLoss = 0.20, ExitKph = -5 };
+            v = CornerAnalyzer.Verdict(c, z, out sev);
+            Check(sev != CornerAnalyzer.Sev.Good && v.Contains("Lost 0.15"), "stored lap verdict includes the straight: " + v);
+        }
+
+        /// The four lap-delta choices besides the reference: all-time / session optimal and best lap.
+        static void DeltaModes()
+        {
+            var ctx = new SessionContext { Sim = Sims.Ac, CarPath = "modes car", TrackDir = "modes track", TrackLengthM = 4000 };
+            var st = new SectorTimer();
+            var d = new Driver { SimSectors = 3, Pct = 0.95 };
+            DriveLap(st, ctx, d, 40, 40, 40);                 // partial
+            DriveLap(st, ctx, d, 40, 40, 40);                 // 100 s: best lap, session best, all sectors best
+            double worst = 0;
+            DriveLap(st, ctx, d, 40, 40, 40, p =>
+            {
+                var x = st.State;
+                foreach (var v in new[] { x.BestLapDelta, x.SessionBestLapDelta, x.SessionOptimalDelta })
+                    worst = Math.Max(worst, double.IsNaN(v) ? 99 : Math.Abs(v));
+            });
+            Check(worst < 0.05, "same pace: best-lap, session best and session optimal deltas ~0 (worst " + worst.ToString("0.000", CultureInfo.InvariantCulture) + ")");
+            double mid = double.NaN, end = double.NaN;
+            DriveLap(st, ctx, d, 40, 30, 40, p =>
+            {
+                if (p > 0.5 && p < 0.51 && double.IsNaN(mid)) mid = st.State.BestLapDelta;
+                if (p > 0.98 && double.IsNaN(end)) end = st.State.SessionBestLapDelta;
+            });
+            Check(mid > 3 && mid < 8 && Math.Abs(end - (1600 / 30.0 - 40)) < 0.3, "slower mid-lap: best-lap delta " + mid.ToString("0.00", CultureInfo.InvariantCulture) + ", session best at the end " + end.ToString("0.00", CultureInfo.InvariantCulture));
+            // a new session: all-time best still there, session ones empty until a clean lap today
+            var st2 = new SectorTimer();
+            var d2 = new Driver { SimSectors = 3, Pct = 0.95 };
+            DriveLap(st2, ctx, d2, 40, 40, 40);
+            double allTime = double.NaN, sess = 0;
+            DriveLap(st2, ctx, d2, 40, 40, 40, p => { if (p > 0.5 && p < 0.51) { allTime = st2.State.BestLapDelta; sess = st2.State.SessionBestLapDelta; } });
+            Check(!double.IsNaN(allTime) && Math.Abs(allTime) < 0.05 && double.IsNaN(sess), "new session: all-time best delta works, session best empty at first");
+        }
+
+        /// Nürburgring tourist layout in AC EVO: starts in the pits, the game starts timing at Bridge-to-Gantry and stops at the
+        /// end, then you're put back in the pits. The lap counts from the game's timer, pit lane or not.
+        static void TouristLap()
+        {
+            var ctx = new SessionContext { Sim = Sims.AcEvo, CarPath = "tourist car", TrackDir = "nurburgring touristenfahrten", TrackDisplay = "Nurburgring", TrackConfig = "Touristenfahrten", TrackLengthM = 20000 };
+            Check(ctx.TimedByGame && !new SessionContext { Sim = Sims.IRacing, TrackDir = "nurburgring combinedshortb" }.TimedByGame && !new SessionContext { Sim = Sims.AcEvo, TrackDir = "spa" }.TimedByGame, "Nurburgring layouts in AC / AC EVO are timed by the game");
+            // iRacing's Nordschleife lines by distance from the start: the one past the gantry is left out, so 9 sectors, not thirds
+            var nl = IRacingSectors.ForSession(ctx);
+            Check(nl != null && nl.Length == 8 && Math.Abs(nl[0] - 0.102182 * 20638 / 20000) < 1e-4 && nl.All(x => x < 0.97),
+                "tourist layout gets iRacing's Nordschleife sector lines: " + (nl == null ? "none" : string.Join(", ", nl.Select(x => x.ToString("0.000", CultureInfo.InvariantCulture)))));
+            var gp = IRacingSectors.ForSession(new SessionContext { Sim = Sims.AcEvo, TrackDir = "nurburgring touristenfahrten", CarPath = "c", TrackLengthM = 19300 });
+            Check(gp != null && gp.Length == 8, "AC EVO tourist (19.3 km): 9 sectors");
+            Check(IRacingSectors.ForSession(new SessionContext { Sim = Sims.Ac, TrackDir = "ks nordschleife", CarPath = "c", TrackLengthM = 20800 }).Length == 9, "full Nordschleife: all 10 sectors");
+            var st = new SectorTimer();
+            double T = 1000;
+            Func<int, double> run = speed =>
+            {
+                // in the pits at 98 %, out through the pit lane past 0, timing starts at 2 %, ends at 96 %
+                double pct = 0.98, start = double.NaN, lap = double.NaN; bool timing = false;
+                for (int i = 0; i < 200000; i++)
+                {
+                    pct += speed * 0.02 / 20000; T += 0.02;
+                    if (pct >= 1) pct -= 1;
+                    bool pit = pct > 0.9 || pct < 0.02;
+                    var f = new Frame { Connected = true, OnTrack = true, Pct = pct, SessionTime = T, Speed = speed, Surface = 3, OnPitRoad = pit };
+                    if (!timing && pct >= 0.02 && pct < 0.5) { timing = true; start = T; f.SimTimerStart = true; }
+                    f.SimLapTime = timing ? T - start : 0;
+                    st.Process(f, ctx);
+                    if (timing && pct >= 0.96 && pct < 0.97) { lap = T - start; break; }
+                }
+                // put back in the pits
+                T += 0.02;
+                st.Process(new Frame { Connected = true, OnTrack = true, Pct = 0.985, SessionTime = T, Speed = 0, Surface = 3, OnPitRoad = true, SimLapTime = lap }, ctx);
+                return lap;
+            };
+            double l1 = run(50);
+            var s = st.State;
+            Check(s.LastLapClean && Math.Abs(s.LastLap - l1) < 0.1, "tourist lap counted from the game's timer, pits before it don't spoil it: " + s.LastLap.ToString("0.00", CultureInfo.InvariantCulture) + " vs " + l1.ToString("0.00", CultureInfo.InvariantCulture));
+            run(50);
+            Check(Math.Abs(st.State.AllBestLap - l1) < 0.2, "tourist best lap kept");
+        }
+
+        /// LMU's lap position comes from 5 Hz scoring with estimates in between, so it snaps forward 30-80 m now and then.
+        /// That isn't a reset: the lap and its sectors still count. A real tow (hundreds of metres) still spoils the lap.
+        static void LmuJitter()
+        {
+            var ctx = new SessionContext { Sim = Sims.Lmu, CarPath = "jitter car", TrackDir = "jitter track", TrackLengthM = 7000 };
+            var st = new SectorTimer();
+            double T = 500, pos = 0.9 * 7000, lag = 0;
+            Action<double, double> lap = (v, tow) =>
+            {
+                bool towed = false;
+                double startPct = pos / 7000;
+                while (true)
+                {
+                    double prev = pos;
+                    pos += v * 0.01; T += 0.01;
+                    // the estimate falls behind by up to 70 m, then snaps to the real position
+                    lag += v * 0.01 * 0.25; if (lag > 70) lag = 0;
+                    if (tow > 0 && !towed && pos > 3500) { pos += tow; towed = true; }
+                    double p = ((pos - lag) / 7000) % 1.0;
+                    var f = new Frame { Connected = true, OnTrack = true, Pct = Math.Max(0, p), SessionTime = T, Speed = v, Surface = 3, SectorCount = 3 };
+                    f.SectorIndex = p < 0.3 ? 0 : p < 0.7 ? 1 : 2;
+                    st.Process(f, ctx);
+                    if (pos >= 7000) { pos -= 7000; break; }
+                }
+            };
+            // (a lap's crossing is seen on the first frame of the next call)
+            lap(50, 0);          // partial
+            lap(50, 0);          // 140 s
+            lap(50, 0);
+            var s = st.State;
+            Check(s.LastLapClean && Math.Abs(s.LastLap - 140) < 1.5 && s.LastKind.All(k => k == 3), "LMU: position snaps don't spoil the lap (" + s.LastLap.ToString("0.00", CultureInfo.InvariantCulture) + " s, clean " + s.LastLapClean + ")");
+            lap(40, 600);        // towed 600 m, at 40 m/s: it would be about 160 s if it were counted
+            lap(50, 0);
+            Check(Math.Abs(st.State.LastLap - 140) < 1.5, "LMU: a 600 m tow still spoils the lap (last lap " + st.State.LastLap.ToString("0.00", CultureInfo.InvariantCulture) + ")");
+        }
+
+        /// Drives laps at constant speeds per part of the lap and feeds the timer like a sim would.
+        class Driver
+        {
+            public double Pct = 0.9, T = 100, Len = 4000;
+            public int SimSectors;            // 0 = the sim reports none (AC EVO)
+            public double[] SimLines = { 0.3, 0.7 };
+            public int Incidents, Wet;
+            public Frame Step(double mps, double dt)
+            {
+                Pct += mps * dt / Len; T += dt;
+                if (Pct >= 1) Pct -= 1;
+                var f = new Frame { Connected = true, OnTrack = true, Pct = Pct, SessionTime = T, Speed = mps, Surface = 3, Incidents = Incidents };
+                f.Cond.WetnessPct = Wet;
+                if (SimSectors > 0) { f.SectorCount = 3; f.SectorIndex = Pct < SimLines[0] ? 0 : Pct < SimLines[1] ? 1 : 2; }
+                return f;
+            }
+        }
+
+        static void DriveLap(SectorTimer st, SessionContext ctx, Driver d, double v1, double v2, double v3, Action<double> hook = null)
+        {
+            // from wherever the car is, until it crosses the start/finish line
+            while (true)
+            {
+                double prev = d.Pct;
+                double v = d.Pct < 0.3 ? v1 : d.Pct < 0.7 ? v2 : v3;
+                var f = d.Step(v, 0.02);
+                if (hook != null) hook(d.Pct);
+                f.Incidents = d.Incidents;
+                st.Process(f, ctx);
+                if (d.Pct < prev) break;
+            }
+        }
+
+        static void SectorsAc()
+        {
+            var ctx = new SessionContext { Sim = Sims.Ac, CarPath = "test car", TrackDir = "test track", TrackLengthM = 4000 };
+            var st = new SectorTimer();
+            var d = new Driver { SimSectors = 3 };
+            // joined at 90 %: the partial lap isn't timed; then a lap at 40 m/s = 30 / 40 / 30 s
+            DriveLap(st, ctx, d, 40, 40, 40);
+            Check(double.IsNaN(st.State.LastLap), "partial first lap isn't timed");
+            DriveLap(st, ctx, d, 40, 40, 40);
+            var s = st.State;
+            Check(Math.Abs(s.LastLap - 100) < 0.05, "lap time " + s.LastLap);
+            Check(Math.Abs(s.Last[0] - 30) < 0.05 && Math.Abs(s.Last[1] - 40) < 0.05 && Math.Abs(s.Last[2] - 30) < 0.05,
+                "sectors from the sim's lines: " + string.Join(", ", s.Last.Select(x => x.ToString("0.000", CultureInfo.InvariantCulture))));
+            Check(s.LastKind.All(k => k == 3), "first clean lap: every sector an all-time best");
+            // slower S2, faster S3
+            DriveLap(st, ctx, d, 40, 35, 45);   // 30 + 45.71 + 26.67 = 102.4 s
+            s = st.State;
+            Check(s.LastKind[0] == 1 && s.LastKind[1] == 1 && s.LastKind[2] == 3, "kinds: same S1 = slower, S2 slower, S3 best (" + string.Join(",", s.LastKind) + ")");
+            Check(Math.Abs(s.Optimal - (30 + 40 + 1200 / 45.0)) < 0.1, "optimal lap = best sectors added: " + s.Optimal);
+            Check(Math.Abs(s.AllBestLap - 100) < 0.05, "best lap stays the 100 s lap (" + s.AllBestLap + ")");
+            Check(Math.Abs(s.DeltaToBestLap(1, s.Last[1]) - (1600 / 35.0 - 40)) < 0.05, "S2 delta to the best lap's split");
+            // track limits in S1: that sector isn't clean, the lap doesn't count
+            bool hit = false;
+            DriveLap(st, ctx, d, 45, 40, 40, p => { if (!hit && p > 0.1 && p < 0.2) { d.Incidents++; hit = true; } });
+            s = st.State;
+            Check(s.LastKind[0] == 0 && !s.LastLapClean && Math.Abs(s.AllBest[0] - 30) < 0.05, "incident: S1 not clean and not a best");
+            // saved and loaded back: a new timer (new session) knows the bests and the learned lines
+            var st2 = new SectorTimer();
+            var d2 = new Driver { SimSectors = 3, Pct = 0.95 };
+            DriveLap(st2, ctx, d2, 40, 40, 40);
+            s = st2.State;
+            Check(Math.Abs(s.AllBestLap - 100) < 0.05 && Math.Abs(s.Optimal - (70 + 1200 / 45.0)) < 0.1, "all-time bests saved per car/track");
+            // reset
+            st2.ResetBests();
+            Check(double.IsNaN(st2.State.AllBestLap) && double.IsNaN(st2.State.Optimal), "reset sector bests");
+        }
+
+        static void SectorsEvo()
+        {
+            var ctx = new SessionContext { Sim = Sims.AcEvo, CarPath = "evo car", TrackDir = "evo track", TrackLengthM = 3000 };
+            var st = new SectorTimer();
+            var d = new Driver { SimSectors = 0, Len = 3000 };
+            DriveLap(st, ctx, d, 30, 30, 30);
+            DriveLap(st, ctx, d, 30, 30, 30);
+            var s = st.State;
+            Check(s.Equal && s.Count == 3 && s.Last.All(x => Math.Abs(x - 100.0 / 3) < 0.05), "AC EVO: three equal sectors " + string.Join(", ", s.Last));
+        }
+
+        /// iRacing's sector lines in the other sims, wet / dry bests, and the live delta to the optimal lap.
+        static void SectorsIRacingLines()
+        {
+            // session info parsing
+            string yaml = "WeekendInfo:\n TrackName: spa 2024 up\n TrackLength: 6.9293 km\nSplitTimeInfo:\n Sectors:\n - SectorNum: 0\n   SectorStartPct: 0.000000\n" +
+                          " - SectorNum: 1\n   SectorStartPct: 0.313076\n - SectorNum: 2\n   SectorStartPct: 0.522864\n - SectorNum: 3\n   SectorStartPct: 0.723114\n\nCarSetup:\n x: 1\n";
+            var sp = IRacingSectors.Parse(yaml);
+            Check(sp != null && sp.Length == 3 && Math.Abs(sp[0] - 0.313076) < 1e-6 && Math.Abs(sp[2] - 0.723114) < 1e-6, "iRacing SplitTimeInfo parsed");
+            var irc = SessionContext.Parse(yaml, 0);
+            Check(irc.SectorStarts != null && irc.SectorStarts.Length == 3, "iRacing session knows its sector lines");
+
+            // AC / AC EVO / AMS2 at Spa get iRacing's 4 sectors; LMU keeps its own
+            Func<string, string, double[]> lines = (sim, dir) => IRacingSectors.ForSession(new SessionContext { Sim = sim, TrackDir = dir, CarPath = "c" });
+            Check(lines(Sims.Ac, "spa") != null && lines(Sims.Ac, "spa").Length == 3, "AC Spa: iRacing's 4 sectors");
+            Check(lines(Sims.AcEvo, "spa francorchamps") != null && lines(Sims.Ams2, "spa francorchamps") != null, "AC EVO / AMS2 Spa: iRacing's sectors");
+            Check(lines(Sims.Ac, "ks monza66 junior") == null && lines(Sims.Lmu, "monza") == null && lines(Sims.Ac, "test track") == null, "other layouts, LMU and unknown tracks keep their own");
+            var suz = lines(Sims.Ams2, "suzuka grand prix");
+            Check(suz != null && suz.Length == 5, "AMS2 Suzuka: iRacing's 6 sectors");
+
+            // timing at Spa in AC: 4 sectors at iRacing's lines, even though the sim reports 3 of its own
+            var ctx = new SessionContext { Sim = Sims.Ac, CarPath = "delta car", TrackDir = "spa", TrackLengthM = 4000 };
+            var st = new SectorTimer();
+            var d = new Driver { SimSectors = 3, Pct = 0.95 };
+            DriveLap(st, ctx, d, 40, 40, 40);                 // partial lap
+            Check(double.IsNaN(st.State.OptimalDelta), "no optimal delta without bests");
+            DriveLap(st, ctx, d, 40, 40, 40);                 // 100 s, all sectors bests
+            var s = st.State;
+            Check(s.Count == 4 && s.IRacingLines && Math.Abs(s.Last[0] - 0.313076 * 100) < 0.05 && Math.Abs(s.Last[3] - (1 - 0.723114) * 100) < 0.05,
+                "AC at Spa timed on iRacing's 4 sectors: " + string.Join(", ", s.Last.Select(x => x.ToString("0.00", CultureInfo.InvariantCulture))));
+
+            // the same pace again: the live optimal delta stays near zero all lap
+            double worst = 0;
+            DriveLap(st, ctx, d, 40, 40, 40, p => { var od = st.State.OptimalDelta; if (!double.IsNaN(od)) worst = Math.Max(worst, Math.Abs(od)); });
+            Check(worst < 0.05, "optimal delta ~0 at the same pace (worst " + worst.ToString("0.000", CultureInfo.InvariantCulture) + ")");
+            // slower in the middle of the lap (30-70 %): the delta grows there, and it's +13.3 s by the end
+            double mid = double.NaN, late = double.NaN;
+            DriveLap(st, ctx, d, 40, 30, 40, p =>
+            {
+                if (p > 0.5 && p < 0.51 && double.IsNaN(mid)) mid = st.State.OptimalDelta;
+                if (p > 0.98 && double.IsNaN(late)) late = st.State.OptimalDelta;
+            });
+            Check(mid > 3 && mid < 8 && Math.Abs(late - 1600 / 30.0 + 40) < 0.3, "optimal delta mid-lap " + mid.ToString("0.00", CultureInfo.InvariantCulture) + ", end " + late.ToString("0.00", CultureInfo.InvariantCulture));
+
+            // wet track: separate bests (none yet), switched at the next lap
+            d.Wet = 60;
+            DriveLap(st, ctx, d, 40, 40, 40);
+            s = st.State;
+            Check(s.Wet && double.IsNaN(s.Optimal) && double.IsNaN(s.OptimalDelta), "wet: own bests, empty at first");
+            d.Wet = 0;
+            DriveLap(st, ctx, d, 40, 40, 40);
+            Check(!st.State.Wet && Math.Abs(st.State.Optimal - 100) < 0.1, "dry again: dry bests back (" + st.State.Optimal + ")");
+
+            // hotkey text
+            uint mods, vk;
+            Check(HotkeyText.Parse("Ctrl+Shift+D", out mods, out vk) && mods == 6 && vk == 0x44 && !HotkeyText.Parse("Ctrl+", out mods, out vk), "hotkey text");
+        }
+    }
+}

@@ -1,0 +1,6 @@
+# build output and the DuckDB runtime (download it, see README)
+GhostCoach.exe
+*.pdb
+duckdb.dll
+*.log
+.vs/
