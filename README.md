@@ -2,13 +2,14 @@
 
 A sim racing coach and toolbox for **iRacing, Le Mans Ultimate, Assetto Corsa, Assetto Corsa EVO and Automobilista 2**.
 It compares your driving with fast reference laps and coaches you live, and it also covers what you need around it:
-lap delta and sector times, fuel, tyres, setups, reminders, telemetry analysis, active reset and Assetto Corsa mod backups.
+lap delta and sector times (on your own sector lines if you like), fuel, tyres, setups, reminders, telemetry analysis, active reset and damage repair,
+LMU practice session setup and Assetto Corsa mod backups.
 
 ![overlay](docs/overlay.png)
 
 ## Supported games
 
-GhostCoach notices which game is running and switches to it. Each game keeps its own settings and overlay layout; the game picker at the top of the main window shows the settings of one game at a time. Next to the game buttons, each game has a master switch: switched off, GhostCoach leaves that game alone (no telemetry is read, so no overlays, coaching, sounds or reminders, and its reset keys stay free). All telemetry is read only (the active reset is the one exception, see below).
+GhostCoach notices which game is running and switches to it. Each game keeps its own settings and overlay layout; the game picker at the top of the main window shows the settings of one game at a time. Next to the game buttons, each game has a master switch: switched off, GhostCoach leaves that game alone (no telemetry is read, so no overlays, coaching, sounds or reminders, and its reset keys stay free). All telemetry is read only (active reset and EVO damage repair are the exceptions, see below).
 
 | | iRacing | LMU | AC | AC EVO | AMS2 |
 |---|:-:|:-:|:-:|:-:|:-:|
@@ -16,9 +17,13 @@ GhostCoach notices which game is running and switches to it. Each game keeps its
 | Garage 61 reference laps and ghosts | ✓ | | | | |
 | Reference laps from other cars in the session | | ✓ | | | |
 | Sector times (iRacing has its own) | | ✓ | ✓ | ✓ | ✓ |
+| Your own sector lines | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Tyre temperatures and advice | | ✓ | ✓ | | ✓ |
 | Setup advisor | ✓ | | | | |
+| Practice session setup | | ✓ | | | |
 | Active reset | | ✓ | ✓ | ✓ | |
+| Damage repair (body and suspension) | | | | ✓ | |
+| Borderless window across all screens | | | | ✓ | |
 | Mod / CSP / Content Manager backups | | | ✓ | | |
 
 - **LMU:** turn on *Enable Plugins* (Settings, Gameplay) so its shared memory is available. GhostCoach can also import LMU's own telemetry recordings (`UserData\Telemetry\*.duckdb`, needs `duckdb.dll`).
@@ -57,10 +62,17 @@ All overlays are click-through and stay above the game. Which overlays run in wh
 | **Telemetry overlay**: delta; speed and inputs with the reference as a **shaded area** and you as a **thick line**; shaded group brake windows. | ![telemetry](docs/overlay.png) |
 
 - **Lap delta**: just the time, like iRacing's own: `+0.24` in red, `-0.31` in green, near the middle of the screen. Against the reference, your optimal lap (all-time or this session's best sectors) or your best lap. A key or wheel button switches between them.
-- **Sector times**: each sector's time and its delta to your best, coloured like iRacing's timing (purple = all-time best, green = session best, yellow = slower), plus your optimal lap. Kept per car and track, separately for wet and dry. iRacing's own sector lines are reused in the other games, so Spa has the same 4 sectors everywhere.
+- **Sector times**: each sector's time and its delta to your best, coloured like iRacing's timing (purple = all-time best, green = session best, yellow = slower), plus your optimal lap. Kept per car and track, separately for wet and dry. iRacing's own sector lines are reused in the other games, so Spa has the same 4 sectors everywhere, unless you [set your own](#your-own-sector-lines).
 - **Fuel overlay**: what to add at your stop (or how much is spare), fuel per lap, laps of fuel and laps to go.
 
 **Edit mode:** press **Ctrl+Shift+O** (works while the game has focus) or use the **Edit overlays** switch. Drag to move, drag a section's bottom edge to resize it, drag the right edge to change the width, then press Ctrl+Shift+O again. Layouts are saved per game.
+
+## Your own sector lines
+
+**Edit sector lines** (in the sector card on the **Laps** page) opens the track drawn from a recorded lap: one of yours, or a reference lap of any car there. Under it is a lap-distance bar, which works for laps without positions too.
+- Click the track or the bar to add a sector line, drag a line to move it, right-click a line to remove it.
+- Your lines are used before iRacing's or the game's own, in every game. iRacing shows its own sector times, so there they set the sectors for the delta to your optimal lap.
+- Saved per game and track, in `Documents\GhostCoach\tracks\<track>\sectors.json`.
 
 ## Telemetry analysis
 
@@ -104,10 +116,19 @@ Set a point on track and jump back to it, to practise one corner or sector again
 
 - **Assetto Corsa** (single player, Custom Shaders Patch): GhostCoach installs a small CSP Lua app, *GhostCoach Active Reset*, which saves and restores the car with CSP's physics API. The speed, heading and gear come back too.
 - **Le Mans Ultimate** (experimental, offline Practice without Easy Anti-Cheat only): LMU's physics is paused, the whole car is moved in the game's memory and checked, then the game resumes (the method of [Inactive Reset](https://github.com/kyraws/inactive-reset)). The gear, revs, fuel, tyre temperatures and tyre wear can be put back, lap counting is repaired, and a track-limits warning still being evaluated is cleared so the next lap counts. In the garage you can also set each tyre's condition and starting temperature for the next Drive (Inactive Reset's tyre preparation). Use **Start LMU offline** to launch it without anti-cheat; if anti-cheat is running anywhere, reset stays off and touches nothing.
-- **AC EVO** (experimental, offline only): EVO is frozen for a split second while every part of the car (body, wheels, fuel tank) is put back, optionally keeping the speed it had.
+- **AC EVO** (experimental, offline only): EVO is frozen for a split second while every part of the car (body, wheels, fuel tank) is put back, optionally keeping the speed it had. Set point is F6 and Reset F7 by default.
+  - **Damage repair:** the reset can also clear the body and suspension damage (on by default). **Repair damage** (F8 by default, or a wheel button) fixes it where the car is, without a reset point. Damage is only written where it exactly matches what EVO reports for your car.
 - **Feedback:** a short chime and a small pop-up over the game confirm each Set point / Reset, or say why it failed. Both can be switched off; *Test feedback* plays them.
 
-In LMU the tyre temperatures and wear can be put back, but not damage; in EVO body damage can be repaired, but tyres aren't put back.
+In LMU the tyre temperatures and wear can be put back, but not damage; in EVO body and suspension damage can be repaired, but the gear, revs, tyres and fuel aren't put back.
+
+**LMU practice session (experimental):** on the **LMU** page, *Practice session* reads LMU's Session & Conditions from its local web API (the method of Inactive Reset): pick the car, track, practice length, start time, weather and AI, then *Apply to LMU* and *Start session*. It only writes while LMU is at the single-player main menu, reads every setting back after writing it, and stops at the first one that doesn't match instead of retrying.
+
+## AC EVO across all screens
+
+EVO's borderless full screen only fills one screen. With *Stretch EVO across all screens* on (the **AC EVO** page, on by default), GhostCoach stretches EVO's window over all your screens when EVO starts, the way Resize Raccoon does, so you don't need to run it.
+- It only acts when EVO's display mode is borderless full screen and the window fills exactly one screen. Windowed and exclusive full screen are left alone.
+- Set EVO's resolution to the full width of your screens (for example 7680 × 1440 for three 1440p screens) so it renders all of it.
 
 ## Assetto Corsa backups
 
@@ -170,10 +191,11 @@ With no CSVs, the reference is your own best lap. It updates every time you set 
 
 | Where | What |
 |---|---|
-| `%APPDATA%\GhostCoach\config.json` | settings + encrypted token |
+| `Documents\GhostCoach\config.json` | settings + encrypted token (a backup is kept next to it) |
 | `Documents\GhostCoach\history\<car>\<track>\laps.jsonl` | every lap's per-corner metrics |
 | `Documents\GhostCoach\history\<car>\<track>\laps\*.csv` | full traces of your last 30 valid laps |
 | `Documents\GhostCoach\tracks\<track>\corner_names.json` | corner names you set (override built-ins) |
+| `Documents\GhostCoach\tracks\<track>\sectors.json` | your own sector lines |
 | `Documents\GhostCoach\history\<car>\<track>\best_lap.csv` | your best lap (fallback reference) |
 | `Documents\GhostCoach\reference\…` | downloaded Garage 61 telemetry |
 | `Documents\GhostCoach\ghostcoach.log` | log |
@@ -183,6 +205,7 @@ With no CSVs, the reference is your own best lap. It updates every time you set 
 ```
 GhostCoach.exe --selftest [--yaml session.yaml] [--csv lap.csv]   # whole pipeline on simulated laps
 GhostCoach.exe --render <dir>                                      # overlay snapshots to PNG
+GhostCoach.exe --lmu-session routes|read                           # LMU's menu API routes, or the session setup (read-only)
 GhostCoach.exe --live-check                                        # 3 s headless read of live iRacing
 GhostCoach.exe --test-g61 --car <iRacingCarID> --track <iRacingTrackID>   # token, search, CSV parse
 GhostCoach.exe --replay [lap.csv]                                  # full UI driven by simulated laps
@@ -194,4 +217,4 @@ iRacing's live telemetry doesn't include the car's position, so the line can't b
 
 ## Credits
 
-The LMU active reset and tyre tools (`src/LmuMotion*.cs`, `src/LmuPoseReset.cs`, `src/LmuTyreState.cs`) are ported from [Inactive Reset](https://github.com/kyraws/inactive-reset) by Kyraws, MIT licence: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The LMU active reset and tyre tools (`src/LmuMotion*.cs`, `src/LmuPoseReset.cs`, `src/LmuTyreState.cs`) and the LMU practice session setup (`src/LmuSession.cs`, `src/MainWindowLmuSession.cs`) are ported from [Inactive Reset](https://github.com/kyraws/inactive-reset) by Kyraws, MIT licence. The LMU relative, standings and weather overlays (`src/LmuBoard.cs`, `src/LmuOverlays.cs`) follow [iR Dashies](https://github.com/tariknz/irdashies) by Tarik Alani, MIT licence. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
