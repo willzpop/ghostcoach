@@ -96,7 +96,8 @@ namespace GhostCoach
             var cfg = _cfg;
             var c = Card("Active reset (experimental)",
                 "Set a point on track and jump back to it, to practise one corner or sector again and again. EVO has no way for other programs to move the car, " +
-                "so GhostCoach freezes EVO for a split second, puts every part of the car (body, wheels, fuel tank) back where it was in the game's memory, and lets it run again. " +
+                "so GhostCoach freezes EVO for a split second, puts every part of the car (body, wheels, fuel tank) back where it was in the game's memory, " +
+                "puts the tyres back as they were (temperatures, pressures, wear, dirt) and the gear, and lets it run again. " +
                 "Offline sessions only: it refuses online sessions and anything with anti-cheat loaded.");
             var steps = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 4), Foreground = BodyTextB,
                 Text = "Press Set point where you want to start, then Reset to jump back. The first time for each EVO version GhostCoach spends up to a minute finding where EVO keeps the car. " +
@@ -107,7 +108,7 @@ namespace GhostCoach
             r2.Children.Add(Btn("Reset", EvoDoReset));
             r2.Children.Add(Btn("Repair damage", EvoRepair));
             Body(c).Children.Add(r2);
-            Body(c).Children.Add(Toggle("Keep speed", "Put the car back moving at the speed and direction it had when you set the point. Without this it comes back standing still.",
+            Body(c).Children.Add(Toggle("Keep speed", "Put the car back moving at the speed and direction it had when you set the point, in the gear and at the revs it had. Without this it comes back standing still, in neutral.",
                 cfg.EvoKeepSpeed, v => { cfg.EvoKeepSpeed = v; cfg.Save(); }));
             Body(c).Children.Add(Toggle("Repair damage on reset", "Clear the body and suspension damage as you jump back. Only written where it exactly matches the damage EVO reports for your car.",
                 cfg.EvoRepairDamage, v => { cfg.EvoRepairDamage = v; cfg.Save(); }));
@@ -122,7 +123,8 @@ namespace GhostCoach
             Body(c).Children.Add(WheelRow("Repair damage wheel", () => cfg.EvoRepairButton, v => { cfg.EvoRepairButton = v; cfg.Save(); }));
             Body(c).Children.Add(new TextBlock { Foreground = DimB, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0),
                 Text = "Experimental, made without EVO's makers. Before writing, GhostCoach checks every part is still the same object; if anything changed it refuses. " +
-                       "Repair damage fixes the body and suspension where the car is, without a reset point. The gear, engine, tyres and fuel aren't put back, and the lap after a reset may be timed oddly. The keys only work while EVO runs." });
+                       "Tyres and gear are only written when they still match what EVO's telemetry shows for your car. " +
+                       "Repair damage fixes the body and suspension where the car is, without a reset point. Fuel isn't put back, and the lap after a reset may be timed oddly. The keys only work while EVO runs." });
             return c;
         }
     }

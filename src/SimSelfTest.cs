@@ -264,6 +264,26 @@ namespace GhostCoach
                 egr.status = 0; Sims.Put(egb, 0, egr);
                 Check(!AcEvoSource.Decode(epb, egb, esb, new AcEvoState(), 1).Connected, "AC EVO off = not connected");
                 Check(Sims.HasAidLevels(Sims.AcEvo) && !Sims.HasGarage61(Sims.AcEvo) && !Sims.HasGhost(Sims.AcEvo) && Sims.SimFromFolder("sim-acevo") == Sims.AcEvo, "AC EVO feature switches and folder");
+
+                // active reset, tyres and gear: memory core temperatures (C) and pressures (psi) must be the telemetry's, all four tyres
+                var mCore = new[] { 61.784, 60.771, 62.278, 61.657 }; var mPress = new[] { 26.173, 26.076, 25.721, 25.661 };
+                var tCore = mCore.Select(x => (float)x).ToArray(); var tPress = mPress.Select(x => (float)x).ToArray();
+                Check(EvoReset.TyresMatch(mCore, mPress, tCore, tPress), "EVO reset: tyres that match the telemetry are the player's");
+                var warmer = (float[])tCore.Clone(); warmer[2] += 0.5f;
+                var lower = (float[])tPress.Clone(); lower[3] -= 0.1f;
+                Check(!EvoReset.TyresMatch(mCore, mPress, warmer, tPress) && !EvoReset.TyresMatch(mCore, mPress, tCore, lower), "EVO reset: one tyre off by 0.5 C or 0.1 psi doesn't match");
+                Check(!EvoReset.TyresMatch(new[] { double.NaN, 60, 60, 60 }, mPress, tCore, tPress) && !EvoReset.TyresMatch(mCore.Take(3).ToArray(), mPress, tCore, tPress) &&
+                      !EvoReset.TyresMatch(new[] { 0.0, 0, 0, 0 }, new[] { 0.0, 0, 0, 0 }, new float[4], new float[4]), "EVO reset: NaN, three tyres or zero pressure never match");
+                Func<double, byte[]> nodes = v => { var nb = new byte[252 * 8]; for (int i = 0; i < 252; i++) BitConverter.GetBytes(v + i * 0.1).CopyTo(nb, i * 8); return nb; };
+                var hot = nodes(33); BitConverter.GetBytes(double.NaN).CopyTo(hot, 100 * 8);
+                Check(EvoReset.NodesLookRight(nodes(33)) && !EvoReset.NodesLookRight(hot) && !EvoReset.NodesLookRight(nodes(800)) && !EvoReset.NodesLookRight(new byte[251 * 8]),
+                      "EVO reset: surface nodes are 252 believable temperatures");
+                Func<double, double, byte[]> wear = (n, depth) => { var wb = new byte[32]; BitConverter.GetBytes(n).CopyTo(wb, 0); for (int i = 1; i < 4; i++) BitConverter.GetBytes(depth).CopyTo(wb, i * 8); return wb; };
+                Check(EvoReset.WearLooksRight(wear(0.024, 2.94)) && !EvoReset.WearLooksRight(wear(-1, 2.9)) && !EvoReset.WearLooksRight(wear(0.02, 75)) && !EvoReset.WearLooksRight(new byte[24]),
+                      "EVO reset: wear block is a counter and three tread depths in mm");
+                Check(EvoReset.GearName(0) == "reverse" && EvoReset.GearName(1) == "neutral" && EvoReset.GearName(2) == "1st gear" && EvoReset.GearName(4) == "3rd gear" && EvoReset.GearName(7) == "6th gear",
+                      "EVO reset: gear names in EVO's numbering (0 R, 1 N, 2 first)");
+                Check(EvoReset.GearAfterReset(5, true) == 5 && EvoReset.GearAfterReset(5, false) == 1 && EvoReset.GearAfterReset(0, false) == 1, "EVO reset: saved gear when moving, neutral when standing");
             }
 
             // ---- 4) a whole AC session through the coach: laps, history per sim, map from world coordinates ----
