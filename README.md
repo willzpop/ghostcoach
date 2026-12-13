@@ -194,4 +194,4 @@ iRacing's live telemetry doesn't include the car's position, so the line can't b
 
 ## Credits
 
-The LMU active reset (`src/LmuMotion*.cs`, `src/LmuPoseReset.cs`) is ported from [Inactive Reset](https://github.com/kyraws/inactive-reset) by Kyraws, MIT licence.
+The LMU active reset (`src/LmuMotion*.cs`, `src/LmuPoseReset.cs`) is ported from [Inactive Reset](https://github.com/kyraws/inactive-reset) by Kyraws, MIT licence: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
