@@ -48,6 +48,8 @@ namespace GhostCoach
         // sector times (LMU, AC, AC EVO)
         public double SectorLeft = 400, SectorTop = 700, SectorScale = 1.0;
         public bool ShowSectorOverlay = true;
+        // relative, standings and weather overlays (TimingOverlays.cs, settings in TimingWidgets.cs), kept per game
+        public TimingWidgets Timing = new TimingWidgets();
         // text-only lap delta near the middle of the screen; -1 = centre it the first time
         public double DeltaTextLeft = -1, DeltaTextTop = -1, DeltaTextScale = 1.0;
         public bool ShowDeltaText = true;
@@ -118,7 +120,7 @@ namespace GhostCoach
             "FuelMarginLaps", "RemindLimiter", "RemindPitEntry", "RemindAids", "FuelLeft", "FuelTop", "FuelScale", "ShowFuelOverlay",
             "SectorLeft", "SectorTop", "SectorScale", "ShowSectorOverlay",
             "DeltaTextLeft", "DeltaTextTop", "DeltaTextScale", "ShowDeltaText", "DeltaTextMode", "DeltaModeKey", "DeltaModeButton",
-            "SessionFeatures", "TyreWindowLo", "TyreWindowHi",
+            "SessionFeatures", "TyreWindowLo", "TyreWindowHi", "Timing",
             "OnlyTestDrive", "InstallGhost", "ReplaceOwnOlap", "PreferGhostLaps", "PaceWeight", "GroupSize", "MatchConditions", "UsePastSeasons", "RefMatch"
         };
         public Dictionary<string, Dictionary<string, object>> Games = new Dictionary<string, Dictionary<string, object>>();
@@ -163,6 +165,8 @@ namespace GhostCoach
             // (a game seen for the first time starts as a copy of the current settings, with its own overlay layout if it had one;
             //  from then on its settings are its own)
             LayoutSim = sim;
+            if (Timing == null) Timing = new TimingWidgets();
+            Timing.Repair();
             return true;
         }
 
@@ -1153,6 +1157,8 @@ namespace GhostCoach
             if (args.Length > 0 && args[0] == "--test-g61") return SelfTest.TestG61(args);
             if (args.Length > 0 && args[0] == "--lmu-probe") return LmuReset.Cli(args);
             if (args.Length > 0 && args[0] == "--lmu-session") return LmuSession.Cli(args);
+            if (args.Length > 0 && (args[0] == "--render-timing" || args[0] == "--render-lmu")) return TimingSample.Render(args);
+            if (args.Length > 0 && args[0] == "--render-timing-page") return MainWindow.RenderTimingPage(args);
             if (args.Length > 0 && args[0] == "--mem-probe") return SimMemScan.Cli(args);
             if (args.Length > 0 && args[0] == "--evo-reset") { var er = new EvoReset(); er.Log = s => Console.WriteLine("log: " + s); Console.WriteLine(er.SetPoint()); return 0; }
             if (args.Length > 0 && args[0] == "--render") return SelfTest.RenderPng(args);

@@ -603,14 +603,39 @@ namespace GhostCoach
             if (classes.Count == 0) throw new LmuSessionRefused("Choose at least one AI class.");
             if (classes.Any(c => !available.Contains(c))) throw new LmuSessionRefused("An AI class isn't available in LMU.");
             RequireMenu();
-            var result = Obj(Post("/rest/sessions/Championship/getGrid", new Dictionary<string, object> { { "fullGrid", fullGrid }, { "Filter", classes.Cast<object>().ToArray() } }), "grid");
-            var grid = At(result, "grid") as object[];
-            if (grid == null) throw new LmuSessionRefused("LMU didn't return an AI grid.");
+            var grid = GridFor(classes, fullGrid);
             var preset = Preset();
             preset["Grid"] = grid;
             RequireMenu();
             Post("/rest/sessions/SessionPresets/applyPreset", preset);
             if (!Same(At(Preset(), "Grid"), grid)) throw new LmuSessionRefused("LMU didn't confirm the AI grid.");
+        }
+
+        /// The AI grid LMU's menu builds for these classes (the same call its opponent page makes).
+        object[] GridFor(List<string> classes, bool fullGrid)
+        {
+            var result = Obj(Post("/rest/sessions/Championship/getGrid", new Dictionary<string, object> { { "fullGrid", fullGrid }, { "Filter", classes.Cast<object>().ToArray() } }), "grid");
+            var grid = At(result, "grid") as object[];
+            if (grid == null) throw new LmuSessionRefused("LMU didn't return an AI grid.");
+            return grid;
+        }
+
+        /// LMU keeps the last grid it built in its preset, which can be empty (or too short) when the AI classes were never
+        /// changed: then the grid for the selected classes is fetched again, so Start doesn't depend on a visit to LMU's AI page.
+        Dictionary<string, object> PresetWithGrid(Dictionary<string, object> setup)
+        {
+            var preset = Preset();
+            double? count = Num(At(setup["settings"], OpponentsKey), "currentValue");
+            string player = Str(At(At(setup, "selection"), "selectedCar") as Dictionary<string, object>, "id");
+            if (!count.HasValue || count.Value <= 0 || player == null) return preset;
+            var have = (At(preset, "Grid") as object[]) ?? new object[0];
+            if (have.Count(c => Convert.ToString(c, CultureInfo.InvariantCulture) != player) >= count.Value) return preset;
+            var sel = At(setup, "selection");
+            var classes = ((At(sel, "classesSelection") as object[]) ?? new object[0]).Select(c => Convert.ToString(c, CultureInfo.InvariantCulture)).ToList();
+            if (classes.Count == 0) throw new LmuSessionRefused("Choose at least one AI class, or set 0 AI cars.");
+            RequireMenu();
+            preset["Grid"] = GridFor(classes, Truthy(At(sel, "fullGrid")));
+            return preset;
         }
 
         // ---------------- starting and leaving ----------------
@@ -628,7 +653,7 @@ namespace GhostCoach
             var sel = Obj(setup["selection"], "session setup");
             if (!Truthy(At(At(sel, "selectedCar"), "isOwned")) || !Truthy(At(At(sel, "trackInfo"), "isOwned")))
                 throw new LmuSessionRefused("Choose a car and track that you own before starting.");
-            var launch = LaunchPreset(Preset(), setup);
+            var launch = LaunchPreset(PresetWithGrid(setup), setup);
             progress("Preparing the session...");
             Post("/rest/garage/refreshsetups", null);
             Post("/rest/sessions/SessionPresets/applyPreset", launch);

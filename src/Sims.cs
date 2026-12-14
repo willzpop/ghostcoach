@@ -227,6 +227,7 @@ namespace GhostCoach
         readonly AcSource _ac = new AcSource();
         readonly AcEvoSource _evo = new AcEvoSource();
         readonly Ams2Source _ams2 = new Ams2Source();
+        readonly TimingSolo _solo = new TimingSolo();
         string _sim = Sims.IRacing;
         DateTime _nextScan = DateTime.MinValue;
         bool _switched;
@@ -253,6 +254,7 @@ namespace GhostCoach
                     if (_sim == Sims.Ac) _ac.Close();
                     if (_sim == Sims.AcEvo) _evo.Close();
                     if (_sim == Sims.Ams2) _ams2.Close();
+                    TimingBoard.Publish(null, null);      // the overlays never show the last game's field
                     _sim = s; _switched = true;
                 }
             }
@@ -260,6 +262,7 @@ namespace GhostCoach
             if (!Enabled(_sim)) { Thread.Sleep(250); return new Frame { Connected = false, Sim = _sim }; }    // switched off: nothing is read
             Frame f = _sim == Sims.Lmu ? _lmu.Next() : _sim == Sims.Ac ? _ac.Next() : _sim == Sims.AcEvo ? _evo.Next() : _sim == Sims.Ams2 ? _ams2.Next() : _ir.Next();
             if (f != null) f.Sim = _sim;
+            if (f != null && (_sim == Sims.Ac || _sim == Sims.AcEvo)) _solo.Feed(f);     // the timing overlays get your own car and the weather
             return f;
         }
 
@@ -460,10 +463,11 @@ namespace GhostCoach
         /// Set when the buffer holds a fresh copy of every car's telemetry (about 10 Hz): Decode then samples the field.
         public bool FieldDue;
         public readonly LmuField Field = new LmuField();
-        /// Timing snapshot for the LMU relative / standings / weather overlays (LmuBoard.cs), rebuilt when scoring updates.
-        public LmuBoard Board;
+        /// Timing snapshot for the relative / standings / weather overlays (LmuBoard.cs), rebuilt when scoring updates.
+        public TimingBoard Board;
+        public string BoardKey = "";
         public double BoardET = double.NaN;
-        public readonly Dictionary<int, string[]> CarInfo = new Dictionary<int, string[]>();
+        public readonly Dictionary<int, LmuCarInfo> CarInfo = new Dictionary<int, LmuCarInfo>();
     }
 
     public class LmuSource : ITelemetrySource
@@ -494,7 +498,7 @@ namespace GhostCoach
             if (_mmf != null) { _mmf.Dispose(); _mmf = null; }
             _st.YamlKey = ""; _st.LastLap = int.MinValue; _st.LastPct = -1; _st.LastET = double.NaN;
             _st.FieldDue = false; _st.Field.Reset();
-            _st.Board = null; _st.BoardET = double.NaN; _st.CarInfo.Clear(); LmuBoard.Publish(null);
+            _st.Board = null; _st.BoardET = double.NaN; _st.CarInfo.Clear(); TimingBoard.Publish(null, null);
         }
 
         public Frame Next()
@@ -504,7 +508,7 @@ namespace GhostCoach
                 if (!Open()) { Thread.Sleep(200); return new Frame { Connected = false, Sim = Sims.Lmu }; }
                 Copy();
                 var f = Decode(_buf, _st);
-                if (_st.Board != null) { LmuBoard.Publish(_st.Board); _st.Board = null; }
+                if (_st.Board != null) { TimingBoard.Publish(_st.Board, _st.BoardKey); _st.Board = null; }
                 if (f != null) { if (!f.OnTrack) Thread.Sleep(100); return f; }
                 Thread.Sleep(5);
             }
@@ -692,7 +696,7 @@ namespace GhostCoach
             if (st.FieldDue)
             {
                 st.FieldDue = false;
-                LmuBoard.ReadCarInfo(buf, st.CarInfo);       // each car's model and tyres, for the standings overlays
+                LmuBoard.ReadCarInfo(buf, st.CarInfo);       // each car's model, tyres, energy and track limits, for the overlays
                 var laps = st.Field.Tick(buf, si, vs, me, len, key);
                 if (laps.Count > 0) f.FieldLaps = laps;
             }
@@ -702,6 +706,7 @@ namespace GhostCoach
             {
                 st.BoardET = si.mCurrentET;
                 st.Board = LmuBoard.Build(si, vs, me, tel, len, st.CarInfo);
+                st.BoardKey = track + "|" + si.mSession;
             }
             return f;
         }

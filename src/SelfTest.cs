@@ -594,12 +594,14 @@ namespace GhostCoach
             var w = new MainWindow(ctl) { Left = -5000, Top = 0, ShowInTaskbar = false, Width = 1320, Height = 900 };
             w.Show();
             var tabs = (System.Windows.Controls.TabControl)w.Content;
-            string[] names = { "coach", "telemetry", "reference", "setup", "laps", "fuel", "reminders", "sessions", "settings", "log" };
+            // picked by name: the sidebar order can change (the game and Settings tabs sit at the top)
+            string[] names = { "coach", "reference", "setup", "laps", "fuel", "reminders", "sessions", "settings" };
             for (int i = 0; i < names.Length; i++)
             {
-                if (i == 1 || i == 9) continue;
+                var tab = w.TabNamed(char.ToUpper(names[i][0]) + names[i].Substring(1));
+                if (tab == null) { Console.WriteLine("no " + names[i] + " tab"); continue; }
                 w.Height = i == 0 ? 2600 : 900;      // the Coach page is long: capture all of it (patterns report at the bottom)
-                tabs.SelectedIndex = i;
+                tabs.SelectedItem = tab;
                 w.UpdateLayout();
                 w.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 var el = (System.Windows.FrameworkElement)w.Content;

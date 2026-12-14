@@ -19,7 +19,7 @@ namespace GhostCoach
             string old = Controller.TestDataRoot;
             Controller.TestDataRoot = root;
             Directory.CreateDirectory(root);
-            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); SectorsCustom(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); MasterSwitch(); LmuSessionRoutes(); LmuSessionLaunch(); ThemeParses(); }
+            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); SectorsCustom(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); MasterSwitch(); LmuSessionRoutes(); LmuSessionLaunch(); ThemeParses(); LmuBoardRules(); }
             finally { Controller.TestDataRoot = old; }
             Console.WriteLine("Fixes selftest: " + (_fails == 0 ? "ok" : _fails + " failures"));
             return _fails;
@@ -191,6 +191,63 @@ function getSettings() {
 }
 export { restServiceUrl as m, getSettings as O, hooks as h };
 ";
+
+        /// Timing overlays: LMU entry names and classes, brands, names, the relative gap across the start line, iRacing's
+        /// session info, standings rows, and widget settings that survive a save.
+        static void LmuBoardRules()
+        {
+            Check(LmuBoard.CarNumber("Team WRT 2026 #32:WEC") == "32" && LmuBoard.TeamName("Team WRT 2026 #32:WEC") == "Team WRT 2026", "LMU board: team and number from the entry name");
+            Check(LmuBoard.CarNumber("Some #Team #1A:ELMS") == null && LmuBoard.CarNumber("Ferrari 296 GT3") == null && LmuBoard.TeamName("Ferrari 296 GT3") == null, "LMU board: no number, no guess");
+            Check(LmuBoard.ClassLabel("GT3") == "LMGT3" && LmuBoard.ClassLabel("Hyper") == "HYPERCAR" && LmuBoard.ClassLabel("LMP2_ELMS") == "LMP2", "LMU board: class names");
+            Check(TimingBoard.Brand("Hyper_Cadillac Hertz Team Jota") == "Cadillac" && TimingBoard.Brand("Oreca 07 Gibson") == "Oreca" && TimingBoard.Brand("Mercedes-AMG LMGT3") == "Mercedes-AMG"
+                && TimingBoard.Brand("Corvette Z06 LMGT3.R") == "Corvette" && TimingBoard.Brand("Unknown car") == null && TimingBoard.Brand("Porsche 911 GT3 R (992)") == "Porsche", "Timing board: brands from the model name");
+            Check(TimingBoard.WetnessLabel(0) == "Dry" && TimingBoard.WetnessLabel(0.3) == "Moderately wet" && TimingBoard.WetnessLabel(0.9) == "Extremely wet", "Timing board: wetness steps");
+            Check(TimingBoard.LapTime(141.469) == "2:21.469" && TimingBoard.LapTime(0) == "" && TimingBoard.LapTime(141.469, 1) == "2:21.5", "Timing board: lap times");
+            Check(TimingBoard.FormatName("Max Emilian Verstappen", "middleinitial") == "Max E. Verstappen" && TimingBoard.FormatName("Max Verstappen", "initiallast") == "M. Verstappen"
+                && TimingBoard.FormatName("Max Verstappen", "lastinitial") == "Verstappen M." && TimingBoard.FormatName("Max Verstappen", "last") == "Verstappen"
+                && TimingBoard.FormatName("Solo", "last") == "Solo", "Timing board: name formats");
+            Check(TimingBoard.CountryCode("Germany") == "DE" && TimingBoard.CountryCode("United States") == "US" && TimingBoard.CountryCode("") == "", "Timing board: country codes");
+            var b = new TimingBoard { TrackLen = 1000 };
+            var me = new TimingCar { IsPlayer = true, LapDist = 980, EstLap = 100, Laps = 5 };
+            var over = new TimingCar { LapDist = 20, Laps = 6 };       // just across the line, 40 m up the road
+            var back = new TimingCar { LapDist = 900, Laps = 5 };
+            b.Cars.Add(me); b.Cars.Add(over); b.Cars.Add(back); b.Player = me;
+            Check(Math.Abs(b.RelGap(over) - 4.0) < 1e-9 && Math.Abs(b.RelGap(back) + 8.0) < 1e-9, "Timing board: relative gap wraps across the start line");
+            Check(b.LapsApart(over) == 0 && b.LapsApart(new TimingCar { LapDist = 980, Laps = 6 }) == 1, "Timing board: laps apart on the road");
+            var s = TimingSample.Board(Sims.Lmu);
+            Check(s.Cars.Where(c => c.ClassLabel == "LMGT3").Select(c => c.ClassPlace).OrderBy(x => x).SequenceEqual(Enumerable.Range(1, 18)), "Timing board: class positions");
+            Check(s.Cars.All(c => !double.IsNaN(c.Energy) && c.Energy > 0 && c.Energy <= 1), "Timing board: LMU sample has energy for every car");
+
+            // iRacing session info: drivers, tyres, sessions and the track, with pace car and spectators left out
+            const string yaml = "WeekendInfo:\n TrackDisplayName: Sample Park\n TrackID: 7\n TrackLength: 5.79 km\n WeekendOptions:\n  IncidentLimit: 17\n" +
+                "SessionInfo:\n Sessions:\n - SessionNum: 0\n   SessionTime: 3600.0000 sec\n   SessionType: Practice\n   SessionTrackRubberState: moderately high usage\n" +
+                "   ResultsPositions:\n   - Position: 1\n     CarIdx: 3\n - SessionNum: 1\n   SessionType: Race\n" +
+                "DriverInfo:\n DriverCarIdx: 1\n DriverTires:\n - TireIndex: 0\n   TireCompoundType: \"Hard\"\n - TireIndex: 1\n   TireCompoundType: \"Wet\"\n" +
+                " Drivers:\n - CarIdx: 0\n   UserName: Pace Car\n   CarIsPaceCar: 1\n - CarIdx: 1\n   UserName: Max Verstappen\n   TeamName: Max Verstappen\n   CarNumber: \"1\"\n" +
+                "   CarScreenName: BMW M4 GT3\n   CarClassShortName: GT3\n   CarClassColor: 0xffda59\n   IRating: 5123\n   LicString: A 4.99\n   LicColor: 0x0153db\n" +
+                "   FlairName: Netherlands\n - CarIdx: 2\n   UserName: Spectator Sam\n   IsSpectator: 1\n";
+            var irt = new IRacingTiming();
+            irt.OnYaml(yaml);
+            var info = irt.Describe();
+            Check(info == "Sample Park|5790|17|Hard,Wet|0:Practice,1:Race|1:Max Verstappen/1/GT3/BMW/NL/5123/A 4.99", "Timing board: iRacing session info parse (" + info + ")");
+
+            // standings rows: the top of the class, the cars around you, then more until the minimum
+            var w = TimingWidget.Standings();
+            w.TopInClass = 3; w.AroundPlayer = 2; w.MinInClass = 10;
+            Check(string.Join(",", TimingStandingsView.PickRows(15, 30, w)) == "0,1,2,12,13,14,15,16,17,18", "Timing board: standings rows around you (" + string.Join(",", TimingStandingsView.PickRows(15, 30, w)) + ")");
+            w.MinInClass = 1;
+            Check(string.Join(",", TimingStandingsView.PickRows(1, 30, w)) == "0,1,2,3", "Timing board: standings rows near the top");
+
+            // widget settings: a saved list missing newer columns gets them back, switched off, in the order saved
+            var ser = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var tw = new TimingWidgets();
+            tw.Relative.Columns.RemoveAll(c => c.Id == "energy");
+            tw.Relative.Columns.Reverse();
+            var back2 = ser.Deserialize<TimingWidgets>(ser.Serialize(tw));
+            back2.Repair();
+            Check(back2.Relative.Columns.Count == TimingWidget.RelativeColumns.Length && back2.Relative.Columns.Last().Id == "energy" && !back2.Relative.Columns.Last().On
+                && back2.Relative.Columns[0].Id == tw.Relative.Columns[0].Id, "Timing board: widget settings survive a save and gain new columns");
+        }
 
         static void ThemeParses()
         {

@@ -303,6 +303,7 @@ namespace GhostCoach
             _deltaOverlay = new OverlayWindow(_deltaView,
                 () => new Point(cfg.DeltaTextLeft, cfg.DeltaTextTop), p => { cfg.DeltaTextLeft = p.X; cfg.DeltaTextTop = p.Y; }, cfg.DeltaTextScale, "GhostCoach Delta");
             _deltaOverlay.LayoutChanged += () => cfg.Save();
+            TimingOverlaysCreate();  // relative, standings and weather for every game (MainWindowTimingOverlays.cs)
 
             _audio = new AudioCoach(cfg);
             _audio.Attach(ctl.Coach, () => ctl.FeatureOn("Audio"));
@@ -351,7 +352,7 @@ namespace GhostCoach
                 ShowReport(_ctl.InsightReport());
                 UpdateStatus(); UpdateOverlays(); UpdateFuel();
             };
-            Closed += (s, e) => { cfg.Save(); _overlay.Close(); _coachOverlay.Close(); _fuelOverlay.Close(); _sectorOverlay.Close(); _deltaOverlay.Close(); _audio.Dispose(); };
+            Closed += (s, e) => { cfg.Save(); _overlay.Close(); _coachOverlay.Close(); _fuelOverlay.Close(); _sectorOverlay.Close(); _deltaOverlay.Close(); TimingOverlaysClose(); _audio.Dispose(); };
 
             // wheel button for the delta mode (and for assigning it)
             var wt = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
@@ -498,6 +499,7 @@ namespace GhostCoach
             if (_scale != null) _scale.Value = c.OverlayScale;
             if (_coachScale != null) _coachScale.Value = c.CoachScale;
             _overlay.Relayout(); _coachOverlay.Relayout(); _fuelOverlay.Relayout(); _sectorOverlay.Relayout();
+            TimingOverlaysApply();
             c.Save();
             _ctl.Log("Overlay layout for " + simName + " loaded. Positions and sizes are saved separately for each sim.");
         }
@@ -533,7 +535,7 @@ namespace GhostCoach
             g.Add(Toggle("Pseudo driver", "The reference's steering and pedals drawn under yours", cfg.ShowPseudoDriver, v => { cfg.ShowPseudoDriver = v; _coachOverlay.Relayout(); }));
             _edit = Toggle("Edit overlays", "Drag to move and resize. Shortcut: Ctrl+Shift+O", false, v =>
             {
-                _overlay.Editing = v; _coachOverlay.Editing = v; _fuelOverlay.Editing = v; _sectorOverlay.Editing = v; _deltaOverlay.Editing = v;
+                _overlay.Editing = v; _coachOverlay.Editing = v; _fuelOverlay.Editing = v; _sectorOverlay.Editing = v; _deltaOverlay.Editing = v; TimingOverlaysEditing(v);
                 UpdateOverlays();
                 if (!v) cfg.Save();
             });
@@ -622,7 +624,7 @@ namespace GhostCoach
             var patCard = Card("Your patterns", "Where you lose time against the reference on this car and track, from your clean laps.");
             Body(patCard).Children.Add(new ScrollViewer { Content = _report, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
             var pb = Row(); pb.Margin = new Thickness(0, 12, 0, 0);
-            pb.Children.Add(Btn("Open map and charts", () => _tabs.SelectedIndex = 1, true));
+            pb.Children.Add(Btn("Open map and charts", () => _tabs.SelectedItem = _telemetryTab, true));
             Body(patCard).Children.Add(pb);
 
             return new UIElement[] { refCard, ovCard, BuildDeltaCard(), auCard, patCard };
@@ -883,6 +885,7 @@ namespace GhostCoach
             bool sectors = _cfg.ShowSectorOverlay && ((inCar && _ctl.FeatureOn("SectorOverlay") && sctx != null && SectorTimer.Supported(sctx.Sim)) || editing);
             bool delta = _cfg.ShowDeltaText && ((inCar && _ctl.FeatureOn("DeltaText")) || editing);
             Show(_overlay, tele); Show(_coachOverlay, coach); Show(_fuelOverlay, fuel); Show(_sectorOverlay, sectors); Show(_deltaOverlay, delta);
+            TimingOverlaysUpdate(editing, inCar);
             if (_pitEntryInfo != null)
             {
                 double pe = _ctl.Reminders.PitEntryPct;

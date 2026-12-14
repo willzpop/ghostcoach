@@ -35,8 +35,11 @@ namespace GhostCoach
                 _tabs.Items.Clear();
                 _tiles.Clear();
                 string g = Game;
+                // the game's own settings and the general settings sit at the top of the sidebar
                 var pages = new List<Func<TabItem>>
                 {
+                    () => Tab(Sims.Short(g), Page(BuildGamePage(g))),
+                    () => Tab("Settings", Page(BuildSettingsPage())),
                     () => Tab("Coach", Page(BuildCoachPage())),
                     () => _telemetryTab,
                     () => Tab("Reference", Page(BuildReferencePage())),
@@ -45,8 +48,7 @@ namespace GhostCoach
                     () => Tab("Fuel", Page(BuildFuelPage())),
                     () => Tab("Reminders", Page(BuildRemindersPage())),
                     () => Tab("Sessions", Page(BuildSessionsPage())),
-                    () => Tab(Sims.Short(g), Page(BuildGamePage(g))),
-                    () => Tab("Settings", Page(BuildSettingsPage())),
+                    () => Tab("Overlays", Page(BuildOverlaysPage())),     // relative, standings and weather (MainWindowTimingOverlays.cs)
                     () => _logTab,
                 };
                 foreach (var make in pages)
@@ -59,12 +61,20 @@ namespace GhostCoach
                 }
             }
             finally { _buildingTabs = false; }
-            var again = _tabs.Items.Cast<TabItem>().FirstOrDefault(t => t.Header is TextBlock && ((TextBlock)t.Header).Text == selected);
+            // nothing picked yet (the window just opened): start on Coach, not on the settings at the top
+            var again = TabNamed(selected) ?? TabNamed("Coach");
             if (_tabs.Items.Count > 0) _tabs.SelectedItem = again ?? _tabs.Items[0];
             RefreshGamePicker();
             ShowReport(_ctl.InsightReport());
             UpdateFuel(); UpdateOverlays();
             if (_g61Status != null) ShowG61Status();
+        }
+
+        /// The sidebar tab with this name, or null.
+        internal TabItem TabNamed(string name)
+        {
+            if (name == null) return null;
+            return _tabs.Items.Cast<TabItem>().FirstOrDefault(t => t.Header is TextBlock && ((TextBlock)t.Header).Text == name);
         }
 
         static void Detach(FrameworkElement e)

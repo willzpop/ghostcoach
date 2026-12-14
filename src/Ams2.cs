@@ -375,6 +375,7 @@ namespace GhostCoach
                     f.SessionNum, stype, stype, f.Cond.TrackTempC, f.Cond.AirTempC, Sims.Slug(car), car,
                     Sims.Str(me.mName), s.mFuelCapacity);
             }
+            if (TimingFeed.Due(Sims.Ams2)) TimingBoard.Publish(Ams2Timing.Build(s, idx, f), key);   // the relative / standings / weather overlays
             return f;
         }
 

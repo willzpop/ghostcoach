@@ -63,12 +63,15 @@ namespace GhostCoach
                 var ctx = SessionContext.Parse(f.Yaml, f.SessionNum);
                 f.Cond.UsagePct = Conditions.UsageFromRubberState(ctx.RubberState);
                 _lastUsage = f.Cond.UsagePct;
+                _timing.OnYaml(f.Yaml);
             }
             else f.Cond.UsagePct = _lastUsage;
             _wasConnected = true;
+            if (TimingFeed.Due(Sims.IRacing)) _timing.Publish(_sdk, f.SessionNum);    // the relative / standings / weather overlays
             return f;
         }
         int _lastUsage = 50;
+        readonly IRacingTiming _timing = new IRacingTiming();
 
         float[] Floats(string n) { var a = new float[64]; for (int i = 0; i < 64; i++) a[i] = _sdk.GetFloat(n, i); return a; }
         int[] Ints(string n) { var a = new int[64]; for (int i = 0; i < 64; i++) a[i] = _sdk.GetInt(n, i); return a; }

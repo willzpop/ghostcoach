@@ -29,7 +29,7 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 
 iR Dashies (https://github.com/tariknz/irdashies)
-Used in: src/LmuBoard.cs, src/LmuOverlays.cs (the layout of the Relative, Standings and Weather widgets; the LMU entry-name parse, brand table, track-limits points and wetness steps)
+Used in: src/TimingBoard.cs, src/TimingOverlays.cs, src/TimingWidgets.cs, src/TimingSources.cs, src/LmuBoard.cs, src/MainWindowTimingOverlays.cs (the layout of the Relative, Standings and Weather widgets and their settings; the LMU entry-name parse, virtual energy / fuel rule, grip levels, brand table, track-limits points and wetness steps)
 
 MIT License
 
