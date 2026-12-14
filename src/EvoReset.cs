@@ -35,8 +35,29 @@ namespace GhostCoach
         // suspension damage: the physics car (type exe+CarRva) lists its 4 suspensions (LF, RF, LR, RR) at +SuspVec; each one's
         // damage getter (virtual slot 0x90) returns bend / max bend, two floats read from the code of that getter
         const ulong CarRva = 0x6042A78; const int SuspVec = 0x6220, SuspGetter = 0x90;
+        // Tyres, gear and engine speed, also in the physics car object (this EVO build). Found 2026-12-13 by recording a drive next to the
+        // physics page, then confirmed by writing a recorded state back while EVO ran offline: the telemetry showed it and carried on from it.
+        // Four tyre blocks TyreStride apart (LF, RF, LR, RR), each with: core temperature (double, C, = physics page tyreCoreTemperature),
+        // pressure (double, psi, = wheelsPressure; EVO recomputes it from the core temperature), dirt (double, = tyreDirtyLevel), a wear counter
+        // that only rises and the three tread depths (4 doubles, depths in mm, only go down; the physics page shows no wear), and a vector of 252
+        // doubles: the surface temperature nodes that the L/C/R surface temperatures come from.
+        const int TyreStride = 0x1178, TyreCore = 0x2388, TyrePress = 0x20C8, TyreDirt = 0x2088, TyreWear = 0x2130, TyreWearLen = 0x20;
+        const int TyreNodes = 0x2338, TyreNodesLen = 0x7E0;
+        // Gearbox: the engaged gear (int, AC numbering 0 reverse, 1 neutral, 2 first; = physics page gear) and a second int the gearbox keeps
+        // equal to it except mid-shift; the current ratio after it is recomputed from the gear. Engine speed: double, rad/s (= rpm * pi / 30).
+        const int GearOff = 0x1834, GearCopy = 0x1868, EngineOmega = 0x6F0;
 
-        public class Point { public int Pid; public ulong[] Recs; public byte[][] Data; public double Speed; public string Track; public ulong[] Dmg, Cars; }
+        /// The player's tyre state, gear and engine speed at Set point. Fields: address and saved bytes, written back as they are.
+        public class Tyres
+        {
+            public ulong Car; public ulong[] NodeAt = new ulong[4];
+            public List<KeyValuePair<ulong, byte[]>> Fields = new List<KeyValuePair<ulong, byte[]>>();
+            public double[] Core = new double[4];
+            public int Gear = -1; public double Omega;   // Gear -1: not saved (GearWhy says why)
+            public string GearWhy;
+        }
+
+        public class Point { public int Pid; public ulong[] Recs; public byte[][] Data; public double Speed; public string Track; public ulong[] Dmg, Cars; public Tyres Ty; public string TyWhy; }
         public Point Saved;
         public Action<string> Log = s => { };
 
@@ -202,6 +223,164 @@ namespace GhostCoach
             return res.ToArray();
         }
 
+        // ---------- tyres and gear ----------
+
+        /// EVO's physics page (gear, tyre core temperatures, pressures, dirt), or false.
+        static bool Physics(out AcPhysics ph)
+        {
+            ph = default(AcPhysics);
+            try
+            {
+                var b = new byte[AcEvoSource.PhysSize];
+                using (var m = MemoryMappedFile.OpenExisting(AcEvoSource.PhysName, MemoryMappedFileRights.Read))
+                using (var v = m.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)) v.ReadArray(0, b, 0, (int)Math.Min(b.Length, v.Capacity));
+                ph = Sims.Get<AcPhysics>(b, 0);
+                return ph.TyreCoreTemperature != null && ph.WheelsPressure != null && ph.TyreDirtyLevel != null;
+            }
+            catch { return false; }
+        }
+
+        /// True when all four tyres' core temperature (C) and pressure (psi) from memory are the ones the physics page shows.
+        internal static bool TyresMatch(double[] core, double[] press, float[] telCore, float[] telPress)
+        {
+            if (core == null || press == null || telCore == null || telPress == null || core.Length != 4 || press.Length != 4 || telCore.Length < 4 || telPress.Length < 4) return false;
+            for (int i = 0; i < 4; i++)
+            {
+                if (!(core[i] > -50 && core[i] < 400 && press[i] > 3 && press[i] < 80)) return false;   // also drops NaN
+                if (!(Math.Abs(core[i] - telCore[i]) <= 0.2 && Math.Abs(press[i] - telPress[i]) <= 0.05)) return false;
+            }
+            return true;
+        }
+
+        /// A tyre's surface node block: TyreNodesLen bytes of doubles, every one a believable temperature in C.
+        internal static bool NodesLookRight(byte[] b)
+        {
+            if (b == null || b.Length != TyreNodesLen) return false;
+            for (int o = 0; o < b.Length; o += 8) { double d = BitConverter.ToDouble(b, o); if (!(d > -50 && d < 600)) return false; }
+            return true;
+        }
+
+        /// The wear block: a counter that only rises (0 when new) and three tread depths in mm.
+        internal static bool WearLooksRight(byte[] b)
+        {
+            if (b == null || b.Length != TyreWearLen) return false;
+            double n = BitConverter.ToDouble(b, 0);
+            if (!(n >= 0 && n < 1e6)) return false;
+            for (int o = 8; o < TyreWearLen; o += 8) { double d = BitConverter.ToDouble(b, o); if (!(d >= 0 && d < 50)) return false; }
+            return true;
+        }
+
+        /// Gear in EVO's numbering (0 reverse, 1 neutral, 2 first) as words.
+        internal static string GearName(int g) { return g == 0 ? "reverse" : g == 1 ? "neutral" : g < 0 ? "?" : (g - 1) + (g == 2 ? "st" : g == 3 ? "nd" : g == 4 ? "rd" : "th") + " gear"; }
+
+        /// The gear a reset puts the car in: the saved one when it comes back moving, neutral when it comes back standing still.
+        internal static int GearAfterReset(int saved, bool keepSpeed) { return keepSpeed ? saved : 1; }
+
+        static double[] Doubles(IntPtr h, ulong first, int stride, int n)
+        {
+            var r = new double[n];
+            for (int i = 0; i < n; i++) { var b = Read(h, first + (ulong)(i * stride), 8); if (b == null) return null; r[i] = BitConverter.ToDouble(b, 0); }
+            return r;
+        }
+
+        /// The player's tyres, gear and engine speed, from the one physics car whose four tyres hold exactly the physics page's core
+        /// temperatures and pressures. EVO must be frozen. Null (and why) when no car, or more than one, fits.
+        static Tyres SaveTyres(IntPtr h, IEnumerable<ulong> cars, ulong cvt, out string why)
+        {
+            why = null;
+            AcPhysics ph; if (!Physics(out ph)) { why = "no tyre data from EVO's telemetry"; return null; }
+            var hits = new List<Tyres>(); string bad = null;
+            foreach (ulong car in cars.Distinct())
+            {
+                var hd = Read(h, car, 8); if (hd == null || BitConverter.ToUInt64(hd, 0) != cvt) continue;
+                var core = Doubles(h, car + TyreCore, TyreStride, 4); var press = Doubles(h, car + TyrePress, TyreStride, 4);
+                if (!TyresMatch(core, press, ph.TyreCoreTemperature, ph.WheelsPressure)) continue;
+                var t = new Tyres { Car = car, Core = core };
+                for (int i = 0; i < 4 && bad == null; i++)
+                {
+                    ulong at = car + (ulong)(i * TyreStride);
+                    var vec = Read(h, at + TyreNodes, 24); var dirt = Read(h, at + TyreDirt, 8); var wear = Read(h, at + TyreWear, TyreWearLen);
+                    if (vec == null || dirt == null || wear == null) { bad = "couldn't read the tyres"; break; }
+                    ulong first = BitConverter.ToUInt64(vec, 0), last = BitConverter.ToUInt64(vec, 8), cap = BitConverter.ToUInt64(vec, 16);
+                    var nodes = last > first && last - first == TyreNodesLen && cap >= last ? Read(h, first, TyreNodesLen) : null;
+                    double dv = BitConverter.ToDouble(dirt, 0);
+                    if (!NodesLookRight(nodes) || !WearLooksRight(wear) || !(Math.Abs(dv - ph.TyreDirtyLevel[i]) <= 0.01)) { bad = "the tyre layout isn't as expected on this EVO version"; break; }
+                    t.NodeAt[i] = first;
+                    t.Fields.Add(new KeyValuePair<ulong, byte[]>(first, nodes));
+                    t.Fields.Add(new KeyValuePair<ulong, byte[]>(at + TyreCore, BitConverter.GetBytes(core[i])));
+                    t.Fields.Add(new KeyValuePair<ulong, byte[]>(at + TyrePress, BitConverter.GetBytes(press[i])));
+                    t.Fields.Add(new KeyValuePair<ulong, byte[]>(at + TyreDirt, dirt));
+                    t.Fields.Add(new KeyValuePair<ulong, byte[]>(at + TyreWear, wear));
+                }
+                if (bad != null) continue;
+                // the gear only when it is settled (both gearbox ints agree with the telemetry), with the engine speed that goes with it
+                var g = Read(h, car + GearOff, 4); var g2 = Read(h, car + GearCopy, 4); var om = Read(h, car + EngineOmega, 8);
+                int gv = g == null ? -1 : BitConverter.ToInt32(g, 0), gc = g2 == null ? -2 : BitConverter.ToInt32(g2, 0);
+                double omega = om == null ? double.NaN : BitConverter.ToDouble(om, 0);
+                if (gv == ph.Gear && gc == gv && gv >= 0 && gv <= 12 && Math.Abs(omega) < 2500) { t.Gear = gv; t.Omega = omega; }
+                else t.GearWhy = gv != ph.Gear || gv < 0 || gv > 12 ? "the gear wasn't found on this EVO version" : "you were changing gear";
+                hits.Add(t);
+            }
+            if (hits.Count == 1) return hits[0];
+            why = hits.Count > 1 ? "more than one car matched your tyres" : bad ?? "couldn't find your tyres in EVO's memory (this EVO version?)";
+            return null;
+        }
+
+        /// Writes the saved tyres back, and the gear (saved gear and engine speed when keepSpeed, else neutral). EVO must be frozen.
+        /// Checks first that it's still the same car (type, node blocks) and still the player's (tyres match the telemetry now).
+        /// Every write is read back. Returns the note for the message; gearSet = the gear written, or -1.
+        static string RestoreTyres(IntPtr h, Tyres t, ulong cvt, bool keepSpeed, out int gearSet)
+        {
+            gearSet = -1;
+            AcPhysics ph; if (!Physics(out ph)) return " Tyres and gear not restored (no telemetry).";
+            var hd = Read(h, t.Car, 8);
+            if (hd == null || BitConverter.ToUInt64(hd, 0) != cvt) return " Tyres and gear not restored (the car changed).";
+            for (int i = 0; i < 4; i++)
+            {
+                var vec = Read(h, t.Car + (ulong)(i * TyreStride) + TyreNodes, 16);
+                if (vec == null || BitConverter.ToUInt64(vec, 0) != t.NodeAt[i] || BitConverter.ToUInt64(vec, 8) - BitConverter.ToUInt64(vec, 0) != TyreNodesLen)
+                    return " Tyres and gear not restored (the tyres changed).";
+            }
+            if (!TyresMatch(Doubles(h, t.Car + TyreCore, TyreStride, 4), Doubles(h, t.Car + TyrePress, TyreStride, 4), ph.TyreCoreTemperature, ph.WheelsPressure))
+                return " Tyres and gear not restored (they no longer match what EVO shows).";
+            var writes = new List<KeyValuePair<ulong, byte[]>>(t.Fields);
+            int tyreWrites = writes.Count;
+            if (t.Gear >= 0)
+            {
+                int g = GearAfterReset(t.Gear, keepSpeed);
+                writes.Add(new KeyValuePair<ulong, byte[]>(t.Car + GearOff, BitConverter.GetBytes(g)));
+                writes.Add(new KeyValuePair<ulong, byte[]>(t.Car + GearCopy, BitConverter.GetBytes(g)));
+                if (keepSpeed) writes.Add(new KeyValuePair<ulong, byte[]>(t.Car + EngineOmega, BitConverter.GetBytes(t.Omega)));
+                gearSet = g;
+            }
+            int ok = 0, okTyres = 0;
+            for (int k = 0; k < writes.Count; k++)
+            {
+                var w = writes[k]; IntPtr wr;
+                bool done = WriteProcessMemory(h, new IntPtr((long)w.Key), w.Value, new IntPtr(w.Value.Length), out wr) && (int)wr == w.Value.Length;
+                var back = done ? Read(h, w.Key, w.Value.Length) : null;
+                if (back != null && back.SequenceEqual(w.Value)) { ok++; if (k < tyreWrites) okTyres++; }
+            }
+            string note = okTyres == tyreWrites ? " Tyres restored." : " Tyres only partly restored (" + okTyres + " of " + tyreWrites + " writes).";
+            if (t.Gear < 0) note += " Gear not restored (" + t.GearWhy + ").";
+            else if (ok - okTyres != writes.Count - tyreWrites) { note += " Gear not restored (the write didn't hold)."; gearSet = -1; }
+            else note += " In " + GearName(gearSet) + ".";
+            return note;
+        }
+
+        /// After EVO runs again: what the telemetry says about the tyres and gear just written ("" when it agrees or can't tell yet).
+        static string CheckAfter(Tyres t, int gearSet)
+        {
+            AcPhysics ph; if (!Physics(out ph)) return "";
+            int start = ph.PacketId; var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 600 && ph.PacketId - start < 3) { System.Threading.Thread.Sleep(20); if (!Physics(out ph)) return ""; }
+            if (ph.PacketId - start < 3) return "";   // paused: nothing to compare yet
+            string note = "";
+            if (Enumerable.Range(0, 4).Any(i => !(Math.Abs(ph.TyreCoreTemperature[i] - t.Core[i]) <= 1.0))) note += " But EVO's telemetry shows other tyre temperatures.";
+            if (gearSet >= 0 && ph.Gear != gearSet) note += " But EVO shows " + GearName(ph.Gear) + ".";
+            return note;
+        }
+
         // ---------- finding the bodies ----------
 
         static string ExeHash(Process p)
@@ -344,6 +523,7 @@ namespace GhostCoach
                     if (recs.Count < 5 || recs.Count > 16)
                         return "No point set: " + (miss ?? "found " + recs.Count + " parts of your car, expected 5 to 16") + ". The old point was cleared; try again on track.";
                     var data = new byte[recs.Count][];
+                    Tyres ty; string tyWhy;
                     NtSuspendProcess(h);
                     try
                     {
@@ -352,12 +532,15 @@ namespace GhostCoach
                             data[i] = new byte[Len]; IntPtr got;
                             if (!ReadProcessMemory(h, new IntPtr((long)recs[i] + HeadLo), data[i], new IntPtr(Len), out got) || (int)got != Len) return "Couldn't read the car bodies.";
                         }
+                        ty = SaveTyres(h, cars, lo0 + CarRva, out tyWhy);   // same frozen moment as the bodies
                     }
                     finally { NtResumeProcess(h); }
                     int heavy = Enumerable.Range(0, recs.Count).OrderByDescending(i => BitConverter.ToDouble(data[i], 0x10)).First();
                     double speed = Math.Sqrt(Enumerable.Range(0, 3).Sum(k => Math.Pow(BitConverter.ToDouble(data[heavy], 0x1A0 + k * 8), 2)));
-                    Saved = new Point { Pid = p.Id, Recs = recs.ToArray(), Data = data, Speed = speed, Track = TrackName(), Dmg = dmg.ToArray(), Cars = cars.ToArray() };
-                    return string.Format("Reset point set ({0:0} km/h, {1} bodies).", speed * 3.6, recs.Count);
+                    Saved = new Point { Pid = p.Id, Recs = recs.ToArray(), Data = data, Speed = speed, Track = TrackName(), Dmg = dmg.ToArray(), Cars = cars.ToArray(), Ty = ty, TyWhy = tyWhy };
+                    string tyNote = ty == null ? " Tyres and gear not saved: " + tyWhy + "." : ty.Gear < 0 ? " Gear not saved: " + ty.GearWhy + "." : "";
+                    return string.Format("Reset point set ({0:0} km/h, {1} bodies{2}).{3}", speed * 3.6, recs.Count,
+                        ty == null ? "" : ty.Gear >= 0 ? ", tyres, " + GearName(ty.Gear) : ", tyres", tyNote);
                 }
                 catch (LmuResetRefused e) { return e.Message + " (The old point was cleared.)"; }
                 finally { CloseHandle(h); }
@@ -471,7 +654,7 @@ namespace GhostCoach
                 var carAt = susp ? (s.Cars ?? new ulong[0]).ToList() : new List<ulong>();
                 if ((body && dmgAt.Count == 0) || (susp && carAt.Count == 0))   // not seen at Set point: look now (about 2 s)
                 { dmgAt.Clear(); carAt.Clear(); FindDamage(h, dvt, cvt, dmgAt, carAt); }
-                string dmgNote = "";
+                string dmgNote = "", tyNote = ""; int gearSet = -1;
                 NtSuspendProcess(h);
                 try
                 {
@@ -499,10 +682,14 @@ namespace GhostCoach
                         if (WriteProcessMemory(h, new IntPtr((long)s.Recs[i]), part, new IntPtr(Movable), out wr) && (int)wr == Movable) written++;
                     }
                     dmgNote = RepairDamage(h, lo, hi, tel, body, susp, dmgAt, carAt);
+                    // tyres and gear from the point, only once every body is back
+                    if (written == s.Recs.Length)
+                        tyNote = s.Ty != null ? RestoreTyres(h, s.Ty, cvt, keepSpeed, out gearSet) : " Tyres and gear not restored (" + (s.TyWhy ?? "not saved") + ").";
                 }
                 finally { NtResumeProcess(h); CloseHandle(h); }
                 if (written != s.Recs.Length) return string.Format("Only {0} of {1} bodies were written: the car may be in a bad state. Restart the session if it misbehaves.", written, s.Recs.Length);
-                return (keepSpeed ? string.Format("Reset done at {0:0} km/h.", s.Speed * 3.6) : "Reset done, standing still.") + dmgNote;
+                if (s.Ty != null && tyNote.Contains("Tyres restored")) tyNote += CheckAfter(s.Ty, gearSet);   // what EVO shows a few physics steps later
+                return (keepSpeed ? string.Format("Reset done at {0:0} km/h.", s.Speed * 3.6) : "Reset done, standing still.") + dmgNote + tyNote;
             }
         }
     }
