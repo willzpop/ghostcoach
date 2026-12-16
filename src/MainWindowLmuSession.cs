@@ -17,27 +17,29 @@ namespace GhostCoach
         LmuSessionState _ls;
         bool _lsBusy, _lsFilling;
         CancellationTokenSource _lsCancel;
-        TextBlock _lsStatus, _lsPending;
+        TextBlock _lsStatus, _lsPending, _lsMode;
         ComboBox _lsClass, _lsCar, _lsTrack, _lsWeather;
         TextBox _lsMinutes, _lsStart, _lsOpp, _lsStrength;
         CheckBox _lsPracticeOnly, _lsFill;
         WrapPanel _lsClasses;
         StackPanel _lsForm;
-        Button _lsRead, _lsApply, _lsGo, _lsMenu, _lsStop;
+        Button _lsRead, _lsApply, _lsGo, _lsMenu, _lsStop, _lsLaunch;
+        LmuSessionPlan _lsPlan;      // the form as last left
+        bool _lsRunning, _lsEac;     // LMU running, anti-cheat running (checked every 2 s with the reset keys)
 
         UIElement LmuSessionCard()
         {
             var c = Card("Practice session (experimental)",
-                "Set up an offline Practice session from here and start it: car, track, practice length, weather and AI. GhostCoach uses LMU's own local menu calls, " +
-                "the way its menu does (Inactive Reset's session setup). Changes are only written while LMU sits at its single-player main menu, each one is read back, " +
-                "and nothing is retried on its own. Works whether or not LMU was started with anti-cheat; the active reset below needs Start LMU offline.");
-            var top = Row();
-            _lsRead = Btn("Read from LMU", () => LsRun("Reading LMU's setup...", (p, ct) => { var s = _lsClient.Read(); return Tuple.Create(s, ReadNote(s)); }), true);
-            top.Children.Add(_lsRead);
+                "Choose the car, track, practice length, weather and AI, then press Start session. LMU doesn't have to be open: GhostCoach starts it without Easy Anti-Cheat " +
+                "(so the active reset below works), sets the session up through LMU's own menu calls, checks every setting and loads it.");
+            var top = Row(); top.Margin = new Thickness(0, 6, 0, 4);
+            _lsLaunch = Btn("Start LMU offline (no anti-cheat)", LsLaunch);
+            _lsRead = Btn("Read from LMU", () => LsRun("Reading LMU's setup...", (p, ct) => { var s = _lsClient.Read(); return Tuple.Create(s, ReadNote(s)); }));
             _lsStop = Btn("Stop waiting", () => { if (_lsCancel != null) _lsCancel.Cancel(); });
             _lsStop.Visibility = Visibility.Collapsed;
-            top.Children.Add(_lsStop);
-            Body(c).Children.Add(top);
+            _lsMode = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, FontSize = 12, Margin = new Thickness(0, 2, 0, 0) };
+            Body(c).Children.Add(_lsMode);
+            _lsRunning = LmuReset.GameRunning(); _lsEac = LmuReset.AntiCheatRunning();
 
             _lsForm = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 6, 0, 0) };
             _lsClass = new ComboBox { Width = 170 };
@@ -63,7 +65,7 @@ namespace GhostCoach
             aiRow.Children.Add(WithUnit(_lsStrength, "%"));
             _lsForm.Children.Add(FormRow("AI", aiRow, "0 cars to drive alone."));
             _lsClasses = new WrapPanel { MaxWidth = 560 };
-            _lsFill = new CheckBox { Content = new TextBlock { Text = "Fill the grid from these classes (otherwise LMU's season entries)" }, Margin = new Thickness(0, 4, 0, 0) };
+            _lsFill = new CheckBox { Content = new TextBlock { Text = "Fill the grid from these classes (otherwise only the cars entered at this track)" }, Margin = new Thickness(0, 4, 0, 0) };
             var clsPanel = new StackPanel(); clsPanel.Children.Add(_lsClasses); clsPanel.Children.Add(_lsFill);
             _lsForm.Children.Add(FormRow("AI classes", clsPanel, null));
             foreach (var tb in new[] { _lsMinutes, _lsStart, _lsOpp, _lsStrength }) tb.TextChanged += (o, e) => LsDirty();
@@ -72,22 +74,34 @@ namespace GhostCoach
             _lsFill.Checked += (o, e) => LsDirty(); _lsFill.Unchecked += (o, e) => LsDirty();
 
             var act = Row(); act.Margin = new Thickness(0, 12, 0, 4);
-            _lsApply = Btn("Apply to LMU", LsApply, true);
-            _lsGo = Btn("Start session", LsStart);
+            _lsApply = Btn("Apply only", LsApply);
+            _lsApply.ToolTip = "Set LMU up like this without starting the session. Only while LMU is at its single-player main menu.";
+            _lsGo = Btn("Start session", LsStart, true);
             _lsMenu = Btn("Back to LMU's menu", LsBackToMenu);
-            act.Children.Add(_lsApply); act.Children.Add(_lsGo); act.Children.Add(_lsMenu);
-            _lsForm.Children.Add(act);
-            _lsPending = new TextBlock { Foreground = WarnB, FontSize = 12, Margin = new Thickness(0, 2, 0, 0) };
-            _lsForm.Children.Add(_lsPending);
+            act.Children.Add(_lsGo); act.Children.Add(_lsStop); act.Children.Add(_lsMenu);
             Body(c).Children.Add(_lsForm);
+            Body(c).Children.Add(act);      // also without a form: then Start session uses LMU's own last setup
+            _lsPending = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 0) };
+            Body(c).Children.Add(_lsPending);
 
             _lsStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0), Foreground = DimB,
-                Text = "Start LMU, wait for its main menu, then press Read from LMU." };
+                Text = "" };
             Body(c).Children.Add(_lsStatus);
+            top.Children.Add(_lsLaunch); top.Children.Add(_lsRead); top.Children.Add(_lsApply);
+            Body(c).Children.Add(top);
             Body(c).Children.Add(new TextBlock { Foreground = DimB, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0),
-                Text = "Start session checks the setup is still the one shown, applies it with the grid cut to your AI count, generates LMU's save from it and loads that; " +
-                       "once the car is in the garage, switch to LMU and press Drive. On the first start after LMU launches, dismiss its \"Press any button\" screen first. " +
-                       "Stopping while LMU loads only stops waiting: it can't undo the load. Session setup ported from Inactive Reset (MIT licence, by Kyraws)." });
+                Text = "After LMU starts, press any button at its start screen; the session loads right after. Once the car is in the garage, press Drive in LMU. " +
+                       "The form is remembered, and Read from LMU replaces it with what LMU has now. Read again after buying a car or track, so it shows up in the lists. " +
+                       "Without anti-cheat LMU plays offline only: online races need LMU started from Steam as usual. If LMU is already running with anti-cheat, GhostCoach asks before restarting it, " +
+                       "and quits it the way its own Quit button does. Stopping while a session loads only stops waiting. Ported from Inactive Reset (MIT licence, by Kyraws)." });
+            if (_ls == null)
+            {
+                _ls = LmuSessionStore.Load(Controller.DataRoot);
+                _lsStatus.Text = _ls != null ? "Setup from last time." : "Start session uses LMU's own last setup the first time. After that the cars and tracks are listed here, also while LMU is closed.";
+                LsFill(LmuSessionStore.LoadPlan(Controller.DataRoot));
+            }
+            else LsFill(_lsPlan);       // the pages were rebuilt: keep the form
+            LsMode();
             LsButtons();
             return c;
         }
@@ -142,14 +156,14 @@ namespace GhostCoach
             return "Read from LMU at " + s.Read.ToString("HH:mm") + ". " + (s.Menu == null ? "LMU is at its single-player main menu: changes can be applied." : s.Menu + " Changes can only be applied at LMU's single-player main menu.");
         }
 
-        /// Fills the form from LMU's setup as read.
-        void LsFill()
+        /// Fills the form from LMU's setup as read, or with the given plan.
+        void LsFill(LmuSessionPlan plan = null)
         {
             if (_ls == null) return;
             _lsFilling = true;
             try
             {
-                var plan = LmuSession.PlanOf(_ls);
+                if (plan == null) plan = LmuSession.PlanOf(_ls);
                 var owned = _ls.Cars.Where(x => LmuSession.Owned(x, "isOwned")).ToList();
                 _lsClass.Items.Clear();
                 _lsClass.Items.Add(Item("All classes", ""));
@@ -174,8 +188,9 @@ namespace GhostCoach
                 _lsStart.Text = plan.StartTime == -1 ? "default" : plan.StartTime == -2 ? "daytime" : plan.StartTime == -3 ? "random" : (plan.StartTime / 60).ToString("00") + ":" + (plan.StartTime % 60).ToString("00");
                 _lsWeather.Items.Clear();
                 for (int i = 0; i < 4; i++) _lsWeather.Items.Add(Item(LmuSession.WeatherNames[i], i.ToString(CultureInfo.InvariantCulture)));
-                if (plan.Weather == 4) _lsWeather.Items.Add(Item("Scripted (kept)", "4"));
-                Select(_lsWeather, plan.Weather.ToString(CultureInfo.InvariantCulture));
+                int weather = plan.Weather < 0 ? 4 : plan.Weather;     // the form's own plan has -1 for "scripted, kept"
+                if (weather == 4) _lsWeather.Items.Add(Item("Scripted (kept)", "4"));
+                Select(_lsWeather, weather.ToString(CultureInfo.InvariantCulture));
                 _lsPracticeOnly.IsChecked = plan.PracticeOnly;
                 _lsOpp.Text = plan.Opponents.ToString(CultureInfo.InvariantCulture);
                 _lsStrength.Text = plan.AiStrength.ToString(CultureInfo.InvariantCulture);
@@ -237,24 +252,28 @@ namespace GhostCoach
         {
             if (_lsFilling || _ls == null || _lsPending == null) return;
             string problem; var p = LsDraft(out problem);
-            var ch = p == null ? null : LmuSession.Changes(p, _ls);
-            _lsPending.Text = problem ?? (ch.Count == 0 ? "" : "Not applied yet: " + string.Join(", ", ch) + ".");
-            _lsPending.Foreground = problem != null ? BadB : WarnB;
+            if (p != null)
+            {
+                _lsPlan = p;
+                if (!_cfg.ReadOnly) try { LmuSessionStore.SavePlan(Controller.DataRoot, p); } catch (Exception e) { _ctl.Log("Couldn't save the LMU session form: " + e.Message); }
+            }
+            var ch = p == null || _ls.Remembered ? null : LmuSession.Changes(p, _ls);
+            _lsPending.Text = problem ?? (ch == null || ch.Count == 0 ? "" : "Start session will also set: " + string.Join(", ", ch) + ".");
+            _lsPending.Foreground = problem != null ? BadB : DimB;
             LsButtons();
         }
 
         void LsButtons()
         {
             if (_lsRead == null) return;
-            bool ready = _ls != null && !_lsBusy;
-            string problem = null; var p = ready ? LsDraft(out problem) : null;
-            bool pending = p != null && LmuSession.Changes(p, _ls).Count > 0;
-            _lsRead.IsEnabled = !_lsBusy;
-            _lsApply.IsEnabled = ready && p != null && pending && _ls.Menu == null;
-            _lsGo.IsEnabled = ready && p != null && !pending && _ls.Menu == null;
-            _lsMenu.IsEnabled = ready;
-            _lsApply.Style = (Style)Application.Current.FindResource(pending ? (object)"PrimaryButton" : typeof(Button));
-            _lsGo.Style = (Style)Application.Current.FindResource(!pending ? (object)"PrimaryButton" : typeof(Button));
+            string problem = null; var p = _ls != null ? LsDraft(out problem) : null;
+            bool pending = p != null && !_ls.Remembered && LmuSession.Changes(p, _ls).Count > 0;
+            _lsLaunch.Content = _lsRunning && _lsEac ? "Restart LMU without anti-cheat" : "Only start LMU (no anti-cheat)";
+            _lsLaunch.IsEnabled = !_lsBusy && (!_lsRunning || _lsEac);
+            _lsRead.IsEnabled = !_lsBusy && _lsRunning;
+            _lsApply.IsEnabled = !_lsBusy && _lsRunning && pending && _ls.Menu == null;
+            _lsGo.IsEnabled = !_lsBusy && problem == null;
+            _lsMenu.IsEnabled = !_lsBusy && _lsRunning;
             _lsStop.Visibility = _lsBusy && _lsCancel != null ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -278,17 +297,78 @@ namespace GhostCoach
             });
         }
 
+        /// The whole way: start LMU if needed, set the form up in it and load the session.
         void LsStart()
         {
-            if (!_cfg.GameOn(Sims.Lmu)) { _lsStatus.Text = "GhostCoach is switched off for LMU."; return; }
-            var expected = _ls.Setup;
-            LsRun("Starting the session...", (progress, ct) =>
+            if (_lsBusy) return;
+            LmuSessionPlan plan = null;
+            if (_ls != null)
             {
-                string msg = _lsClient.Start(expected, progress, ct);
-                LmuSessionState s = null;
-                try { s = _lsClient.Read(); } catch (LmuSessionRefused) { }   // shows that a session is loaded now
+                string problem; plan = LsDraft(out problem);
+                if (plan == null) { _lsStatus.Text = problem; return; }
+            }
+            _lsRunning = LmuReset.GameRunning(); _lsEac = LmuReset.AntiCheatRunning();
+            bool restart = false;
+            if (_lsRunning && _lsEac)
+            {
+                var a = MessageBox.Show(this,
+                    "LMU is running with Easy Anti-Cheat, so active reset won't work in this session.\n\n" +
+                    "Yes: quit LMU and start it again without anti-cheat (offline only), then load the session.\n" +
+                    "No: load the session as LMU is now.",
+                    "GhostCoach", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (a == MessageBoxResult.Cancel || a == MessageBoxResult.None) return;
+                restart = a == MessageBoxResult.Yes;
+            }
+            bool launch = !_lsRunning;
+            Func<string, bool> confirm = q => (bool)Dispatcher.Invoke(new Func<bool>(() => MessageBox.Show(this, q, "GhostCoach", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK));
+            LsRun(launch ? "Starting LMU without anti-cheat..." : "Starting the session...", (progress, ct) =>
+            {
+                var r = _lsClient.StartPlan(plan, launch, restart, confirm, progress, ct);
+                return r.Item1 != null && r.Item1.Menu != null && LmuReset.AntiCheatRunning() ? Tuple.Create(r.Item1, r.Item2 + " LMU runs with anti-cheat, so active reset is off.") : r;
+            }, true, plan);
+            LsMode();
+        }
+
+        /// Starts LMU without anti-cheat (restarting it, after asking, when it runs with anti-cheat), waits for its menu and reads the setup.
+        void LsLaunch()
+        {
+            if (_lsBusy) return;
+            _lsRunning = LmuReset.GameRunning(); _lsEac = LmuReset.AntiCheatRunning();
+            bool restart = _lsRunning && _lsEac;
+            if (restart && MessageBox.Show(this,
+                    "LMU is running with Easy Anti-Cheat. Quit it and start it again without anti-cheat?\n\n" +
+                    "GhostCoach quits LMU the way its own Quit button does, and only while no session is loaded. " +
+                    "Without anti-cheat LMU plays offline only: online races need LMU started from Steam as usual.",
+                    "GhostCoach", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+            LsRun(restart ? "Quitting LMU..." : "Starting LMU without anti-cheat...", (progress, ct) =>
+            {
+                var s = _lsClient.LaunchOffline(restart, progress, ct);
+                if (s == null) return Tuple.Create<LmuSessionState, string>(null, "Stopped waiting. LMU may still be starting: once its menu is up, press Read from LMU.");
+                string msg = LmuReset.AntiCheatRunning()
+                    ? "LMU answered, but Easy Anti-Cheat is running, so active reset stays off. " + ReadNote(s)
+                    : "LMU is running without anti-cheat. In LMU, press any button at its start screen, then press Start session here.";
                 return Tuple.Create(s, msg);
-            }, true);
+            }, true, _lsPlan);
+            LsMode();
+        }
+
+        /// The line under the launch buttons: is LMU running, and with or without anti-cheat. Called every 2 s from LmuKeysTick.
+        void LsMode(bool running, bool eac)
+        {
+            if (running == _lsRunning && eac == _lsEac && _lsMode != null && _lsMode.Text.Length > 0) return;
+            _lsRunning = running; _lsEac = eac;
+            LsMode();
+        }
+
+        void LsMode()
+        {
+            if (_lsMode == null) return;
+            _lsMode.Text = !_lsRunning ? (_lsEac ? "LMU isn't running, but Easy Anti-Cheat is (from LMU's last start or another game). It must close before LMU starts without it."
+                                                 : "LMU isn't running.")
+                         : _lsEac ? "LMU is running with Easy Anti-Cheat: sessions start, but active reset stays off. Restart LMU without anti-cheat to use it."
+                         : "LMU is running without anti-cheat: active reset works in its sessions (offline only).";
+            _lsMode.Foreground = _lsRunning && _lsEac ? WarnB : DimB;
+            LsButtons();
         }
 
         void LsBackToMenu()
@@ -300,11 +380,12 @@ namespace GhostCoach
                 LmuSessionState s = null;
                 try { s = _lsClient.Read(); } catch (LmuSessionRefused) { }
                 return Tuple.Create(s, msg);
-            }, true);
+            }, true, _lsPlan);
         }
 
-        /// One LMU menu operation at a time, off the UI thread. A returned state replaces the one shown.
-        void LsRun(string working, Func<Action<string>, CancellationToken, Tuple<LmuSessionState, string>> work, bool cancellable = false)
+        /// One LMU menu operation at a time, off the UI thread. A returned state replaces the one shown; the form takes LMU's
+        /// values, or stays as it is when its plan is given (keep).
+        void LsRun(string working, Func<Action<string>, CancellationToken, Tuple<LmuSessionState, string>> work, bool cancellable = false, LmuSessionPlan keep = null)
         {
             if (_lsBusy) return;
             if (!_cfg.GameOn(Sims.Lmu)) { _lsStatus.Text = "GhostCoach is switched off for LMU (the switch next to the game buttons at the top)."; return; }
@@ -320,13 +401,17 @@ namespace GhostCoach
                 if (t.Exception != null)
                 {
                     var e = t.Exception.GetBaseException();
-                    _lsStatus.Text = e is LmuSessionRefused ? e.Message : "Something went wrong: " + e.Message;
+                    _lsStatus.Text = e is LmuSessionRefused ? e.Message : e is OperationCanceledException ? "Stopped. No session was loaded." : "Something went wrong: " + e.Message;
                     _lsStatus.Foreground = BadB;
                     _ctl.Log("LMU session: " + _lsStatus.Text);
                 }
                 else
                 {
-                    if (t.Result.Item1 != null) { _ls = t.Result.Item1; LsFill(); }
+                    if (t.Result.Item1 != null)
+                    {
+                        _ls = t.Result.Item1; LsFill(keep);
+                        try { LmuSessionStore.Save(Controller.DataRoot, _ls); } catch (Exception e) { _ctl.Log("Couldn't save the LMU car and track lists: " + e.Message); }
+                    }
                     _lsStatus.Text = t.Result.Item2; _lsStatus.Foreground = DimB;
                     _ctl.Log("LMU session: " + t.Result.Item2);
                 }

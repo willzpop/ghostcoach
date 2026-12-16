@@ -25,6 +25,7 @@ namespace GhostCoach
         public double Best, Last, LapDist, EstLap, TimeBehindLeader = double.NaN, Avg = double.NaN;
         public double Energy = double.NaN;        // LMU: virtual energy, or fuel for cars without it (0..1)
         public double TrackLimits = double.NaN;   // LMU: track-limits points
+        public double TimeIntoLap = double.NaN;   // LMU: the game's estimate of time into the lap (allows for slow and fast parts)
         public bool IsPlayer, IsAi, InPits, InGarage;
     }
 
@@ -62,6 +63,21 @@ namespace GhostCoach
         static readonly Dictionary<int, int> _lapCounts = new Dictionary<int, int>();
 
         /// Publishes a snapshot (null clears it). sessionKey changes with the session: average laps restart then.
+        static LapTrace _timeMap;
+
+        /// The coach's reference lap, so games without a time-into-lap figure (AMS2) can turn distance into time.
+        public static void SetTimeMap(LapTrace t) { _timeMap = t; }
+
+        /// The reference lap when it has times and matches this track's length (within 2%), else null.
+        public static LapTrace TimeMap(double trackLen)
+        {
+            var t = _timeMap;
+            if (t == null || trackLen <= 0 || t.LengthM <= 0 || Math.Abs(t.LengthM - trackLen) > trackLen * 0.02) return null;
+            double end = t.T[LapTrace.N];
+            if (double.IsNaN(end) || end <= 0 || double.IsNaN(t.T[0]) || t.T[0] > 1 || t.CoveredTo < LapTrace.N) return null;
+            return t;
+        }
+
         public static void Publish(TimingBoard b, string sessionKey)
         {
             if (b != null)
@@ -224,6 +240,14 @@ namespace GhostCoach
         {
             var p = Player;
             if (p == null || TrackLen <= 0) return double.NaN;
+            // LMU: each car's time into the lap, as a share of its estimated lap, scaled to yours. This follows the
+            // track's slow and fast parts, as LMU's own relative does; plain distance does not.
+            if (!double.IsNaN(p.TimeIntoLap) && !double.IsNaN(c.TimeIntoLap) && p.EstLap > 0 && c.EstLap > 0)
+            {
+                double f = Math.Max(0, Math.Min(1, c.TimeIntoLap / c.EstLap)) - Math.Max(0, Math.Min(1, p.TimeIntoLap / p.EstLap));
+                f -= Math.Floor(f + 0.5);
+                return f * p.EstLap;
+            }
             double d = c.LapDist - p.LapDist;
             d = ((d % TrackLen) + TrackLen) % TrackLen;
             if (d > TrackLen / 2) d -= TrackLen;

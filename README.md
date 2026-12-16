@@ -20,6 +20,7 @@ GhostCoach notices which game is running and switches to it. Each game keeps its
 | Your own sector lines | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Tyre temperatures and advice | | ✓ | ✓ | | ✓ |
 | Setup advisor | ✓ | | | | |
+| Setup builder (learns from your stints) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Practice session setup | | ✓ | | | |
 | Active reset | | ✓ | ✓ | ✓ | |
 | Damage repair (body and suspension) | | | | ✓ | |
@@ -84,6 +85,7 @@ All overlays are click-through and stay above the game. Which overlays run in wh
 - **Your patterns:** every lap's corner metrics are stored per car and track. GhostCoach ranks your recurring mistakes by time lost (braking early, over-slowing, early apex, late throttle, inconsistent brake points, too much steering lock, sawing at the wheel) and shows whether each one is improving.
 - **Racing line:** iRacing's live telemetry has no position, so the map uses your iRacing telemetry files (`.ibt`), which do. LMU recordings work too. Choose which sessions count on the **Laps** page.
 - **Laps page:** delete laps you don't want in your patterns, best lap and saved traces.
+- **Race starts:** lap 1 of a race is timed from the green flag and shown here as *race start*. It never counts as a best lap, a reference or part of your median lap.
 
 ## Fuel
 
@@ -99,10 +101,21 @@ Shown on the coach overlay, and spoken if *Speak reminders* is on:
 ## Tyres (LMU, AC and AMS2)
 
 Live tyre temperatures on the coach overlay, and advice after each lap from the average inside / middle / outside temperatures, carcass temperature and pressure of each tyre:
-- **window:** cold or overheating (set the grip window per car on the Settings page),
+- **window:** cold or overheating (set the grip window on the game's own page),
 - **balance:** fronts hotter than rears or the other way round,
 - **camber:** inside edge against outside edge,
 - **pressure:** middle of the tread against its edges.
+
+## Setup builder (every game)
+
+On the **Setup** page. It builds a setup for the car and track you are on from your own telemetry, and keeps learning.
+
+- **What it reads.** iRacing: your telemetry files (`.ibt`, turn logging on with Alt+L), which hold the setup you drove and 60 Hz car data. New files are read in the background, so there is nothing to press. Other games: each stint is collected live (tyre temperatures and pressures, ABS, lap times) and learned when you return to the pits. Assetto Corsa's setup values come from its `last.ini`.
+- **What it measures per stint.** Clean lap pace, steering needed compared with the fast drivers' reference laps, counter-steer on entry and on the throttle, rear wheelspin, time in ABS, top speed against the reference, tyre temperature across the tread, hot pressures, ride heights and splitter clearance.
+- **The plan.** It starts from the setup you were fastest with here and lists up to four changes with the value to set and the reason, in the order to try them.
+- **Learning.** Whenever two stints at a track differ in a few settings, the change in the car and in your lap time is credited to those settings and kept per car, so it carries to other tracks. Changes that worked are kept and pushed, ones that didn't are dropped, and each one is marked *theory*, *seen in your data* or *proven on your laps*. Change one or two things per stint and drive 3 to 5 clean laps for it to learn fastest.
+- **Setup files.** iRacing's `.sto` files are encrypted, so the changes go in by hand in the garage. For Assetto Corsa, **Save as an AC setup file** writes the plan next to your current setup.
+- Everything it has learned is in `Documents\GhostCoach\setuplab`. A `plan-<track>.json` there is used as the starting plan until you have driven a newer stint.
 
 ## Setup advisor (iRacing)
 
@@ -124,7 +137,7 @@ Set a point on track and jump back to it, to practise one corner or sector again
 
 In LMU the tyre temperatures and wear can be put back, but not damage; in EVO the tyres, gear and revs come back and body and suspension damage can be repaired, but fuel isn't put back.
 
-**LMU practice session (experimental):** on the **LMU** page, *Practice session* reads LMU's Session & Conditions from its local web API (the method of Inactive Reset): pick the car, track, practice length, start time, weather and AI, then *Apply to LMU* and *Start session*. It only writes while LMU is at the single-player main menu, reads every setting back after writing it, and stops at the first one that doesn't match instead of retrying.
+**LMU practice session (experimental):** on the **LMU** page, pick the car, track, practice length, start time, weather and AI, then press *Start session*. LMU doesn't have to be open: GhostCoach starts it without Easy Anti-Cheat (so the active reset works), waits until you've pressed a button at its start screen, sets the session up through LMU's local web API (the method of Inactive Reset), reads every setting back and loads it. The form and the car and track lists are remembered; *Read from LMU* refreshes them. If LMU is already running with anti-cheat, GhostCoach asks before quitting it (through its own Quit) and starting it again. LMU takes the AI from the season last chosen in its menu; if that has fewer cars than you asked for, cars of the same classes from other seasons are added. Without anti-cheat LMU plays offline only.
 
 ## AC EVO across all screens
 
@@ -150,13 +163,13 @@ All off by default:
 
 ## Setup
 
-1. Use the ready-built `GhostCoach.exe` in the repository, or build it yourself. Building uses the C# compiler that ships with Windows, so there's nothing to install:
+1. Use the ready-built `GhostCoach.exe` from the [latest release](https://github.com/willzpop/ghostcoach/releases/latest) (or the copy in the repository), or build it yourself. Building uses the C# compiler that ships with Windows, so there's nothing to install:
    ```
    powershell -ExecutionPolicy Bypass -File build.ps1
    ```
    `duckdb.dll` (DuckDB v1.5.6, Windows x64, from duckdb.org / DuckDB's GitHub releases) isn't in the repository: put it next to `GhostCoach.exe`. It's only needed for LMU's telemetry files.
 2. Run `GhostCoach.exe`.
-3. Get a **Garage 61 personal access token** (garage61.net → Developer). Paste it in, then click **Save** and **Test**. The token is stored encrypted for your Windows user.
+3. Get a **Garage 61 personal access token** (garage61.net → Developer). Paste it in on the **iRacing** page, then click **Save** and **Test**. The token is stored encrypted for your Windows user.
 4. Run the game in **borderless/windowed** mode. Exclusive fullscreen hides overlays, and VR isn't supported.
 5. In iRacing, join a Test Drive: the log shows the group it picked and why. In the other games, just drive.
 6. Press **Ctrl+Shift+O** to edit the overlay. This works even while iRacing has focus, or use the **Edit overlay** checkbox.
@@ -196,6 +209,8 @@ With no CSVs, the reference is your own best lap. It updates every time you set 
 | `Documents\GhostCoach\config.json` | settings + encrypted token (a backup is kept next to it) |
 | `Documents\GhostCoach\history\<car>\<track>\laps.jsonl` | every lap's per-corner metrics |
 | `Documents\GhostCoach\history\<car>\<track>\laps\*.csv` | full traces of your last 30 valid laps |
+| `Documents\GhostCoach\history\<car>\<track>\startlaps\*.csv` | your last 10 race-start laps |
+| `Documents\GhostCoach\setuplab\<sim>\<car>\` | what the setup builder has learned, and its plans |
 | `Documents\GhostCoach\tracks\<track>\corner_names.json` | corner names you set (override built-ins) |
 | `Documents\GhostCoach\tracks\<track>\sectors.json` | your own sector lines |
 | `Documents\GhostCoach\history\<car>\<track>\best_lap.csv` | your best lap (fallback reference) |
@@ -210,10 +225,15 @@ GhostCoach.exe --render <dir>                                      # overlay sna
 GhostCoach.exe --render-timing <dir>                               # relative / standings / weather for each game with sample data, to PNG
 GhostCoach.exe --render-timing-page <dir>                          # the Overlays settings page, to PNG
 GhostCoach.exe --lmu-session routes|read                           # LMU's menu API routes, or the session setup (read-only)
+GhostCoach.exe --setuplab [--root <dir>] <car> <track> [--png file]  # the setup builder's plan for a car and track
 GhostCoach.exe --live-check                                        # 3 s headless read of live iRacing
 GhostCoach.exe --test-g61 --car <iRacingCarID> --track <iRacingTrackID>   # token, search, CSV parse
 GhostCoach.exe --replay [lap.csv]                                  # full UI driven by simulated laps
 ```
+
+## Extra tool: start a force feedback app with LMU
+
+`tools/LmuFfbStarter.cs` is a small separate program that starts a force feedback app (such as FFBHUB, formerly LMUFFB) each time LMU starts, however you started LMU. It isn't part of `GhostCoach.exe`: the top of the file says how to build and run it.
 
 ## How "line" is judged
 

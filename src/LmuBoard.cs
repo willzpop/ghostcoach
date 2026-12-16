@@ -97,6 +97,7 @@ namespace GhostCoach
                     Driver = Sims.Str(v.mDriverName), ClassLabel = ClassLabel(Sims.Str(v.mVehicleClass)),
                     Best = v.mBestLapTime > 0 ? v.mBestLapTime : 0, Last = v.mLastLapTime > 0 ? v.mLastLapTime : 0,
                     LapDist = v.mLapDist, EstLap = v.mEstimatedLapTime > 0 ? v.mEstimatedLapTime : 0,
+                    TimeIntoLap = v.mTimeIntoLap >= 0 && v.mTimeIntoLap < 1e5 ? v.mTimeIntoLap : double.NaN,
                     TimeBehindLeader = v.mTimeBehindLeader, LapsBehindLeader = v.mLapsBehindLeader,
                     IsPlayer = i == me, InPits = v.mInPits != 0, InGarage = v.mInGarageStall != 0
                 };

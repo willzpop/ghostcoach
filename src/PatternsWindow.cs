@@ -57,12 +57,12 @@ namespace GhostCoach
                         OnPick = () => _view.ToggleShown(PatternsView.MedianId)
                     });
                 }
-                return items.Concat(_view.OwnLaps.OrderByDescending(l => l.Id).Select(l =>
+                return items.Concat(_view.OwnLaps.OrderByDescending(l => PatternsView.IsStartLap(l) ? l.Id.Substring(PatternsView.StartPrefix.Length) : l.Id).Select(l =>
                 {
                     bool on = shown.Any(x => x.Id == l.Id);
                     return new DropItem
                     {
-                        Text = GhostInstaller.FormatLapTime(l.LapTime) + (l == _view.OwnLaps.OrderBy(x => x.LapTime).FirstOrDefault() ? "  (your best)" : ""),
+                        Text = GhostInstaller.FormatLapTime(l.LapTime) + (l == _view.CleanOwnLaps.OrderBy(x => x.LapTime).FirstOrDefault() ? "  (your best)" : PatternsView.IsStartLap(l) ? "  (race start)" : ""),
                         Sub = l.Label + (l.HasPos ? "" : ", no GPS line"),
                         Checked = on, Swatch = on ? _view.ColorFor(shown.First(x => x.Id == l.Id)) : null,
                         OnPick = () => _view.ToggleShown(l.Id)
@@ -285,6 +285,19 @@ namespace GhostCoach
         {
             var list = new List<LapTrace>(_ibtLaps);
             var h = _ctl.Coach.History;
+            // race lap 1 from the grid: listed to look at, never your best or part of the median
+            if (h != null && Directory.Exists(h.StartLapsDir))
+                foreach (var f in Directory.GetFiles(h.StartLapsDir, "*.csv").OrderBy(x => x))
+                {
+                    var t = LoadTrace(f);
+                    if (t == null) continue;
+                    t.Id = StartPrefix + Path.GetFileName(f);
+                    DateTime w;
+                    t.Label = "Race start lap " + GhostInstaller.FormatLapTime(t.LapTime) +
+                        (DateTime.TryParseExact(Path.GetFileNameWithoutExtension(f), "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out w)
+                            ? " (" + w.ToString("dd MMM HH:mm", CultureInfo.InvariantCulture) + ")" : "");
+                    list.Add(t);
+                }
             if (h != null && Directory.Exists(h.LapsDir))
                 foreach (var f in Directory.GetFiles(h.LapsDir, "*.csv").OrderBy(x => x))
                 {
@@ -303,6 +316,10 @@ namespace GhostCoach
 
         // ---- which of your laps to show (up to 4), each in its own colour ----
         public List<LapTrace> OwnLaps = new List<LapTrace>();
+        public const string StartPrefix = "start_";
+        public static bool IsStartLap(LapTrace l) { return l != null && l.Id != null && l.Id.StartsWith(StartPrefix); }
+        /// Your clean laps (race-start laps left out), for "your best" and the median lap.
+        public List<LapTrace> CleanOwnLaps { get { return OwnLaps.Where(l => !IsStartLap(l)).ToList(); } }
         public List<string> ShownIds = new List<string>();     // empty = your best and your most recent lap
         public static readonly Brush[] LapColors = { F(255, 72, 201, 240), F(255, 255, 95, 162), F(255, 163, 230, 53), F(255, 183, 148, 246), F(255, 255, 170, 60), F(255, 240, 240, 240) };
         static readonly Brush AbsDot = F(255, 255, 255, 255);
@@ -336,7 +353,7 @@ namespace GhostCoach
         LapTrace _median; string _medianKey = "";
         public LapTrace MedianLap()
         {
-            var laps = OwnLaps.Where(l => l != null && l.Id != MedianId).ToList();
+            var laps = OwnLaps.Where(l => l != null && l.Id != MedianId && !IsStartLap(l)).ToList();
             if (laps.Count < 3) return null;
             string key = laps.Count + "|" + laps.Sum(l => l.LapTime).ToString("0.000", CultureInfo.InvariantCulture);
             if (key == _medianKey && _median != null) return _median;
@@ -366,7 +383,7 @@ namespace GhostCoach
             if (ShownIds.Count > 0) laps = ShownIds.Select(id => id == MedianId ? MedianLap() : own.FirstOrDefault(l => l.Id == id)).Where(l => l != null).ToList();
             if (laps.Count == 0 && own.Count > 0)
             {
-                var best = own.OrderBy(l => l.LapTime).First();
+                var best = own.OrderBy(l => IsStartLap(l) ? 1 : 0).ThenBy(l => l.LapTime).First();
                 laps.Add(best);
                 // most recent: newest iRacing file's last clean lap, else the newest GhostCoach lap
                 LapTrace last = null;

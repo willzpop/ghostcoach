@@ -594,8 +594,8 @@ namespace GhostCoach
             var w = new MainWindow(ctl) { Left = -5000, Top = 0, ShowInTaskbar = false, Width = 1320, Height = 900 };
             w.Show();
             var tabs = (System.Windows.Controls.TabControl)w.Content;
-            // picked by name: the sidebar order can change (the game and Settings tabs sit at the top)
-            string[] names = { "coach", "reference", "setup", "laps", "fuel", "reminders", "sessions", "settings" };
+            // picked by name: the sidebar order can change (the game's own tab sits at the top)
+            string[] names = { "coach", "reference", "setup", "laps", "fuel", "reminders", "sessions" };
             for (int i = 0; i < names.Length; i++)
             {
                 var tab = w.TabNamed(char.ToUpper(names[i][0]) + names[i].Substring(1));
@@ -612,6 +612,32 @@ namespace GhostCoach
                 string p = Path.Combine(outDir, "ui_" + names[i] + ".png");
                 using (var fs = File.Create(p)) enc.Save(fs);
                 Console.WriteLine("wrote " + p);
+            }
+            // --game lmu|ac|acevo|ams2|iracing: also the game's own page (its tools and settings); --data dir: with that data folder
+            if (Arg(args, "--data") != null) Controller.TestDataRoot = Arg(args, "--data");
+            string game = Arg(args, "--game");
+            if (game != null)
+            {
+                cfg.LayoutSim = game;
+                w.Close();
+                w = new MainWindow(ctl) { Left = -5000, Top = 0, ShowInTaskbar = false, Width = 1320, Height = 2400 };
+                w.Show();
+                var gt = w.TabNamed(Sims.Page(game));
+                if (gt == null) Console.WriteLine("no " + game + " tab");
+                else
+                {
+                    ((System.Windows.Controls.TabControl)w.Content).SelectedItem = gt;
+                    w.UpdateLayout();
+                    w.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    var el = (System.Windows.FrameworkElement)w.Content;
+                    var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)el.ActualWidth, (int)el.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                    bmp.Render(el);
+                    var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                    string p = Path.Combine(outDir, "ui_game_" + game + ".png");
+                    using (var fs = File.Create(p)) enc.Save(fs);
+                    Console.WriteLine("wrote " + p);
+                }
             }
             w.Close();
             Png(new OverlayView(ctl.Coach, cfg), Path.Combine(outDir, "ui_overlay.png"), 0, 0);   // telemetry overlay (gear block in the inputs box)

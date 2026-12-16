@@ -41,6 +41,9 @@ namespace GhostCoach
             return "iRacing";
         }
 
+        /// The name of the game's own page in the sidebar.
+        public static string Page(string sim) { return sim == Lmu ? "LMU" : Name(sim); }
+
         /// Folder under history\ and reference\ for a non-iRacing sim (iRacing keeps the old layout).
         public static string Folder(string sim) { return "sim-" + sim; }
         public static string SimFromFolder(string folder)
@@ -59,6 +62,25 @@ namespace GhostCoach
         // ---- what each sim reports (features without data are switched off cleanly) ----
         public static bool HasGarage61(string sim) { return sim == null || sim == IRacing; }          // Garage 61 is iRacing only
         public static bool HasGhost(string sim) { return sim == null || sim == IRacing; }             // ghost files are iRacing .olap
+        /// Sims whose Frame.SessionState says when a race goes green (iRacing's session state, LMU's game phase, AMS2's
+        /// race state). AC and EVO have none: their lap timer starting from zero marks the start instead.
+        public static bool HasRaceState(string sim) { return sim == IRacing || sim == Lmu || sim == Ams2; }
+        /// Before the start: gridding, formation / parade lap, countdown.
+        public static bool BeforeStart(string sim, int state)
+        {
+            if (sim == Lmu) return state >= 0 && state <= 4;        // 0 before session .. 3 formation, 4 countdown
+            if (sim == IRacing) return state >= 1 && state <= 3;    // get in car, warmup, parade laps
+            if (sim == Ams2) return state == 1;                      // RACESTATE_NOT_STARTED
+            return false;
+        }
+        public static bool Green(string sim, int state)
+        {
+            if (sim == Lmu) return state == 5;                       // green flag
+            if (sim == IRacing) return state == 4;                   // racing
+            if (sim == Ams2) return state == 2;                      // RACESTATE_RACING
+            return false;
+        }
+
         public static bool HasAidLevels(string sim) { return sim == null || sim == IRacing || sim == Lmu || sim == AcEvo || sim == Ams2; }
         public static bool HasIbt(string sim) { return sim == null || sim == IRacing; }               // .ibt telemetry files and setups
         /// How far the reported lap position can jump on its own, in metres: LMU's comes from scoring at ~5 Hz and is

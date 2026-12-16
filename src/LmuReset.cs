@@ -66,9 +66,14 @@ namespace GhostCoach
         public static bool GameRunning() { return Running(Exe); }
 
         /// Starts LMU without anti-cheat (offline only). Returns an error, or null when started.
+        /// Every check is made before anything starts (Inactive Reset's launch gates), so a refusal changes nothing.
         public static string StartOffline()
         {
             if (GameRunning()) return AntiCheatRunning() ? "LMU is already running with anti-cheat. Quit it first, then press this again." : "LMU is already running without anti-cheat.";
+            // anti-cheat left over from a protected start (or another game) would keep active reset off in the session about to start
+            if (AntiCheatRunning()) return "Easy Anti-Cheat is still running (from LMU's last start or another game). Wait for it to close, then press this again.";
+            // LMU's exe is Steam-wrapped: without Steam it shows an error and exits, well after the button was pressed
+            if (!Running("steam")) return "Steam isn't running. Start Steam first: LMU won't start without it.";
             string dir = GameDir();
             if (dir == null) return "Le Mans Ultimate wasn't found in your Steam libraries.";
             try

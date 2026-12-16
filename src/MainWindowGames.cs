@@ -1,5 +1,6 @@
 // Games are kept apart in the main window: a game picker at the top, and every settings page shows (and saves) the
-// settings of the picked game only (Config.PerGame). Game-specific tools get their own tab named after the game.
+// settings of the picked game only (Config.PerGame). The first tab is named after the game:
+// its own tools, then its settings.
 // The picker follows the sim you're driving; another game can be picked when you're not in the car.
 using System;
 using System.Collections.Generic;
@@ -28,22 +29,21 @@ namespace GhostCoach
             var cur = _tabs.SelectedItem as TabItem;
             if (cur != null && cur.Header is TextBlock) selected = ((TextBlock)cur.Header).Text;
             // the game's own tab is named after the game: keep it open when switching games
-            if (selected != null && Sims.All.Any(x => Sims.Short(x) == selected)) selected = Sims.Short(Game);
+            if (selected != null && Sims.All.Any(x => Sims.Page(x) == selected)) selected = Sims.Page(Game);
             _buildingTabs = true;
             try
             {
                 _tabs.Items.Clear();
                 _tiles.Clear();
                 string g = Game;
-                // the game's own settings and the general settings sit at the top of the sidebar
+                // the game's own page (its tools and settings) sits at the top of the sidebar
                 var pages = new List<Func<TabItem>>
                 {
-                    () => Tab(Sims.Short(g), Page(BuildGamePage(g))),
-                    () => Tab("Settings", Page(BuildSettingsPage())),
+                    () => Tab(Sims.Page(g), Page(BuildGamePage(g))),
                     () => Tab("Coach", Page(BuildCoachPage())),
                     () => _telemetryTab,
                     () => Tab("Reference", Page(BuildReferencePage())),
-                    () => Sims.HasIbt(g) ? Tab("Setup", Page(BuildSetupPage())) : null,
+                    () => Sims.HasIbt(g) ? Tab("Setup", Page(BuildSetupPage())) : Tab("Setup", Page(BuildSetupLabCard())),     // other sims: the setup builder only
                     () => Tab("Laps", Page(BuildLapsPage())),
                     () => Tab("Fuel", Page(BuildFuelPage())),
                     () => Tab("Reminders", Page(BuildRemindersPage())),
@@ -61,7 +61,7 @@ namespace GhostCoach
                 }
             }
             finally { _buildingTabs = false; }
-            // nothing picked yet (the window just opened): start on Coach, not on the settings at the top
+            // nothing picked yet (the window just opened): start on Coach, not on the game's page at the top
             var again = TabNamed(selected) ?? TabNamed("Coach");
             if (_tabs.Items.Count > 0) _tabs.SelectedItem = again ?? _tabs.Items[0];
             RefreshGamePicker();
@@ -158,6 +158,9 @@ namespace GhostCoach
             if (g == Sims.Lmu) list.Add(LmuSessionCard());   // practice session setup through LMU's menu (MainWindowLmuSession.cs)
             if (g == Sims.AcEvo) list.Add(EvoSpanCard());   // stretch the borderless window over all screens (MainWindowEvoSpan.cs)
             if (g == Sims.Lmu || g == Sims.AcEvo || g == Sims.Ams2) list.Add(NoActiveResetCard(g));
+            // one broken card must not take the other half of the page with it
+            try { list.AddRange(BuildSettingsCards()); }
+            catch (Exception ex) { _ctl.Log("Couldn't build the settings: " + ex.GetType().Name + ": " + ex.Message); }
             return list.ToArray();
         }
 

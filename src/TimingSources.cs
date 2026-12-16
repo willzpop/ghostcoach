@@ -273,6 +273,7 @@ namespace GhostCoach
 
             int me = sdk.GetInt("PlayerCarIdx");
             bool compounds = sdk.Has("CarIdxTireCompound") && _tires.Count > 0;
+            bool estTime = sdk.Has("CarIdxEstTime");   // iRacing's time to reach each car's spot at its class's pace
             var classes = new List<string>();
             foreach (var d in _drivers.Values.OrderBy(x => x.Idx))
             {
@@ -286,6 +287,7 @@ namespace GhostCoach
                     IsPlayer = i == me, EstLap = d.EstLap,
                     Place = Math.Max(0, sdk.GetInt("CarIdxPosition", i)), Laps = Math.Max(0, sdk.GetInt("CarIdxLapCompleted", i)),
                     LapDist = pct >= 0 ? pct * _len : 0,
+                    TimeIntoLap = estTime && pct >= 0 ? Math.Max(0, sdk.GetFloat("CarIdxEstTime", i)) : double.NaN,
                     Best = Math.Max(0, sdk.GetFloat("CarIdxBestLapTime", i)), Last = Math.Max(0, sdk.GetFloat("CarIdxLastLapTime", i)),
                     InPits = sdk.GetInt("CarIdxOnPitRoad", i) != 0,
                     InGarage = sdk.GetInt("CarIdxTrackSurface", i) == -1
@@ -358,6 +360,9 @@ namespace GhostCoach
                 b.Incidents = f.Incidents;      // invalidated laps, as GhostCoach counts them for AMS2
 
                 int n = s.mNumParticipants > 0 ? Math.Min(64, s.mNumParticipants) : 64;
+                // AMS2 gives no time into the lap: your reference lap's time at each car's spot stands in for it
+                var map = TimingBoard.TimeMap(b.TrackLen);
+                double mapLap = map != null ? map.T[LapTrace.N] : 0;
                 var classes = new List<string>();
                 for (int i = 0; i < n && s.mParticipantInfo != null && i < s.mParticipantInfo.Length; i++)
                 {
@@ -373,6 +378,7 @@ namespace GhostCoach
                         InPits = pit >= 1 && pit <= 3 || pit == 5, InGarage = pit == 4, IsPlayer = i == me
                     };
                     if (c.Place > 64) c.Place = 0;
+                    if (map != null) { c.TimeIntoLap = map.TimeAt(Math.Max(0, Math.Min(1, c.LapDist / b.TrackLen))); c.EstLap = mapLap; }
                     c.Brand = TimingBoard.Brand(c.Car);
                     if (c.IsPlayer)
                     {

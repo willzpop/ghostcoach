@@ -1,4 +1,4 @@
-// Live engine: tracks laps, computes delta vs reference, judges each corner, feeds the overlay.
+﻿// Live engine: tracks laps, computes delta vs reference, judges each corner, feeds the overlay.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -144,7 +144,7 @@ namespace GhostCoach
             {
                 Ctx = ctx; Yaml = "";
                 _ctxKey = "offline:" + ctx.Key; _ctxSession = -1;
-                Ref = null; RefMembers = new List<LapTrace>(); Corners = new List<Corner>(); Insights = new Dictionary<int, CornerInsight>();
+                Ref = null; TimingBoard.SetTimeMap(null); RefMembers = new List<LapTrace>(); Corners = new List<Corner>(); Insights = new Dictionary<int, CornerInsight>();
                 History = new LapHistory(DataRoot, ctx);
             }
             ResetLap(false);
@@ -169,6 +169,7 @@ namespace GhostCoach
                 if (Ctx != null) CornerNames.Apply(corners, Ctx.TrackKey, t.LengthM);
                 _steerMax = Math.Max(0.2, t.Steer.Select(Math.Abs).OrderByDescending(x => x).Skip(LapTrace.N / 100).First());
                 Ref = t;
+                TimingBoard.SetTimeMap(t);
                 RefMembers = members != null ? members.ToList() : new List<LapTrace>();
                 Corners = corners;
                 RefreshInsights();
@@ -183,6 +184,7 @@ namespace GhostCoach
         /// No reference (e.g. it was driven in other conditions); your next clean lap becomes one.
         public void ClearReference()
         {
+            TimingBoard.SetTimeMap(null);
             lock (_lock) { Ref = null; RefMembers = new List<LapTrace>(); Corners = new List<Corner>(); Insights = new Dictionary<int, CornerInsight>(); }
         }
 
@@ -210,7 +212,7 @@ namespace GhostCoach
                     ResetLap(false);
                     if (!sameCombo)
                     {
-                        lock (_lock) { Ref = null; Corners = new List<Corner>(); Insights = new Dictionary<int, CornerInsight>(); }
+                        lock (_lock) { Ref = null; TimingBoard.SetTimeMap(null); Corners = new List<Corner>(); Insights = new Dictionary<int, CornerInsight>(); }
                         History = new LapHistory(DataRoot, ctx);
                         SaveSessionInfo(ctx);
                     }
@@ -220,6 +222,7 @@ namespace GhostCoach
                 else Ctx = ctx;
             }
             if (Ctx == null) return;
+            int prevState = _prevState; _prevState = f.SessionState;
 
             if (!f.OnTrack) { ResetLap(false); _trail.Clear(); Publish(Ref == null ? "In garage, no reference yet" : "In garage", f, double.NaN); return; }
 
@@ -276,6 +279,19 @@ namespace GhostCoach
             }
             _prevPct = pct; _prevTime = f.SessionTime;
 
+            // race start: a grid past the start line (LMU at Spa, for one) never crosses it before lap 1 ends, so the
+            // green flag starts lap 1 instead. It's recorded (delta, Telemetry page) but never counted: a standing or
+            // rolling start isn't a lap to learn from.
+            bool green = Sims.HasRaceState(Ctx.Sim) ? Sims.BeforeStart(Ctx.Sim, prevState) && Sims.Green(Ctx.Sim, f.SessionState)
+                                                    : !timed && f.SimTimerStart && !double.IsNaN(f.SimLapTime);
+            if (green && Ctx.Kind == "Race" && f.LapCompleted == 0 && pct < 0.5 && !f.OnPitRoad
+                && (double.IsNaN(_lapStart) || f.SessionTime - _lapStart > 20))     // not the line crossing just before
+            {
+                StartLap(Sims.HasRaceState(Ctx.Sim) ? f.SessionTime : f.SessionTime - f.SimLapTime);
+                _raceStart = true; _curValid = false; _invalidReason = "race start, lap 1 isn't counted";
+                _trail.Clear(); _deltaHist.Clear();
+            }
+
             if (f.OnPitRoad) { if (!timed) Invalidate("pit lane"); _stintLap = 0; }    // timed by the game: the pits are before the timed lap
             if (f.Surface == 0) Invalidate("off track" + Near(pct));
             if (_lapIncidents0 < 0) _lapIncidents0 = f.Incidents;
@@ -322,6 +338,8 @@ namespace GhostCoach
             _invalidReason = reason;
             if (!double.IsNaN(_lapStart) && !quiet) Log("Lap ignored: " + reason);
         }
+        bool _raceStart;          // lap 1 of a race, started at the green flag (see Process): saved apart, never counted
+        int _prevState = -1;
         bool _jumped;             // reset / tow / teleport this lap: it's dropped (logged at most once a minute)
         DateTime _lastJumpLog = DateTime.MinValue;
 
@@ -346,7 +364,7 @@ namespace GhostCoach
             _evaluated = 0;
             _lapStart = t;
             _stintLap++; _spokenThisLap = 0;
-            _curValid = true; _jumped = false;
+            _curValid = true; _jumped = false; _raceStart = false;
             _invalidReason = "";
             _lapIncidents0 = -1;          // re-read on the next frame
             _slowSince = double.NaN;
@@ -359,7 +377,7 @@ namespace GhostCoach
             _evaluated = 0;
             _lapStart = double.NaN;
             _stintLap = 0; _saidAt.Clear();
-            _curValid = keepValid; _jumped = false;
+            _curValid = keepValid; _jumped = false; _raceStart = false;
             _invalidReason = keepValid ? "" : "joined mid-lap";
             _lapIncidents0 = -1;
             _slowSince = double.NaN;
@@ -428,7 +446,7 @@ namespace GhostCoach
             double lapTime = crossTime - _lapStart;
             bool timedLap = Ctx != null && Ctx.TimedByGame;
             bool complete = _cur.Count > 100 && (timedLap ? _cur[_cur.Count - 1].Pct - _cur[0].Pct > 0.9
-                                                          : _cur[0].Pct < 0.02 && _cur[_cur.Count - 1].Pct > 0.98);
+                                                          : _cur[0].Pct < (_raceStart ? 0.5 : 0.02) && _cur[_cur.Count - 1].Pct > 0.98);
             if (!complete) return;
             // whole-lap sanity: way off the reference pace means something went wrong even without a single bad spot
             if (_curValid && Ref != null && Ref.Source != "own" && lapTime > Ref.LapTime * 1.06)
@@ -462,6 +480,16 @@ namespace GhostCoach
             {
                 bool newBest = valid && (double.IsNaN(History.BestValidLap) || lapTime < History.BestValidLap);
                 History.Add(rec);
+                if (_raceStart)
+                {
+                    try
+                    {
+                        trace.Source = "own"; trace.Id = "start";
+                        trace.Label = "Race start lap " + GhostInstaller.FormatLapTime(lapTime) + " " + DateTime.Now.ToString("HH:mm");
+                        History.SaveStartLapTrace(trace, DateTime.Now);
+                    }
+                    catch (Exception ex) { Log("Could not save lap trace: " + ex.Message); }
+                }
                 if (valid)
                 {
                     try

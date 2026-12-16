@@ -69,7 +69,7 @@ namespace GhostCoach
         readonly PasswordBox _token = new PasswordBox { Width = 320, Margin = new Thickness(0, 0, 8, 0) };
         Panel _ghostPanel; TextBlock _g61Status, _tokenStatus; Button _g61Btn; CheckBox _aidsToggle;   // shown or enabled per sim
 
-        /// The outcome of the last Garage 61 fetch, under the Fetch button (and on the Settings page).
+        /// The outcome of the last Garage 61 fetch, under the Fetch button (and on the iRacing page).
         void ShowG61Status()
         {
             string s = _ctl.G61Status;
@@ -329,7 +329,7 @@ namespace GhostCoach
                 if (h == null) return;
                 if (h.Text == "Laps") RefreshLaps();
                 if (h.Text == "Reference") RefreshCandidates();
-                if (h.Text == "Setup") ShowLoadedSetup();
+                if (h.Text == "Setup") { if (Sims.HasIbt(Game)) ShowLoadedSetup(); if (_labPlan == null) RefreshSetupLab(); }
             };
 
             _ctl.OnLog += line => Dispatcher.BeginInvoke(new Action(() =>
@@ -348,7 +348,7 @@ namespace GhostCoach
             Loaded += (s, e) =>
             {
                 _ctl.Log("GhostCoach ready. Data folder: " + Controller.DataRoot);
-                if (cfg.Token.Length == 0) _ctl.Log("Tip: add a Garage 61 token in Settings to download reference laps and ghosts automatically.");
+                if (cfg.Token.Length == 0) _ctl.Log("Tip: add a Garage 61 token on the iRacing page to download reference laps and ghosts automatically.");
                 ShowReport(_ctl.InsightReport());
                 UpdateStatus(); UpdateOverlays(); UpdateFuel();
             };
@@ -806,8 +806,8 @@ namespace GhostCoach
 
         static void AddCell(Grid g, int r, int c, UIElement e) { Grid.SetRow(e, r); Grid.SetColumn(e, c); g.Children.Add(e); }
 
-        // ---------------- Settings page ----------------
-        UIElement[] BuildSettingsPage()
+        // ---------------- settings, at the end of the game's page ----------------
+        UIElement[] BuildSettingsCards()
         {
             var cfg = _cfg;
             var g61 = Card("Garage 61", "A personal access token lets GhostCoach download reference laps and ghosts automatically. It is stored encrypted for your Windows user.");

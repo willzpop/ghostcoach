@@ -70,6 +70,17 @@ namespace GhostCoach
 
         public string BestLapPath { get { return Path.Combine(Dir, "best_lap.csv"); } }
         public string LapsDir { get { return Path.Combine(Dir, "laps"); } }
+        /// Race lap 1 from the grid (standing or rolling start): kept apart from the clean laps in LapsDir, so it shows on
+        /// the Telemetry page but never counts as a best, a reference or a lap for the setup advice.
+        public string StartLapsDir { get { return Path.Combine(Dir, "startlaps"); } }
+
+        public void SaveStartLapTrace(LapTrace t, DateTime when)
+        {
+            Directory.CreateDirectory(StartLapsDir);
+            t.Save(Path.Combine(StartLapsDir, when.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".csv"));
+            var files = Directory.GetFiles(StartLapsDir, "*.csv").OrderBy(f => f).ToList();
+            foreach (var f in files.Take(Math.Max(0, files.Count - 10))) { try { File.Delete(f); } catch { } }
+        }
 
         /// Keeps full traces of your last 30 valid laps, plus your 15 fastest ever, so they can be compared with the reference.
         public void SaveLapTrace(LapTrace t, DateTime when)
@@ -175,12 +186,13 @@ namespace GhostCoach
             File.WriteAllText(Path.Combine(Dir, "laps.jsonl"), sb.ToString());
 
             // saved traces are named by the time the lap finished (yyyyMMdd_HHmmss)
-            if (Directory.Exists(LapsDir))
+            foreach (var dir in new[] { LapsDir, StartLapsDir })
+                if (Directory.Exists(dir))
                 foreach (var r in remove)
                 {
                     DateTime w;
                     if (!DateTime.TryParse(r.When, CultureInfo.InvariantCulture, DateTimeStyles.None, out w)) continue;
-                    foreach (var f in Directory.GetFiles(LapsDir, "*.csv"))
+                    foreach (var f in Directory.GetFiles(dir, "*.csv"))
                     {
                         DateTime fw;
                         if (DateTime.TryParseExact(Path.GetFileNameWithoutExtension(f), "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out fw)

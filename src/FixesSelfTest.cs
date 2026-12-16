@@ -19,7 +19,7 @@ namespace GhostCoach
             string old = Controller.TestDataRoot;
             Controller.TestDataRoot = root;
             Directory.CreateDirectory(root);
-            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); SectorsCustom(); DeltaModes(); TouristLap(); LmuJitter(); Ams2(); LmuResetMaths(); ConfigSaves(root); MasterSwitch(); LmuSessionRoutes(); LmuSessionLaunch(); ThemeParses(); LmuBoardRules(); }
+            try { Limiter(); Verdicts(); SectorsAc(); SectorsEvo(); SectorsIRacingLines(); SectorsCustom(); DeltaModes(); TouristLap(); LmuJitter(); RaceStartLap(root); Ams2(); LmuResetMaths(); ConfigSaves(root); MasterSwitch(); LmuSessionRoutes(); LmuSessionLaunch(); ThemeParses(); LmuBoardRules(); }
             finally { Controller.TestDataRoot = old; }
             Console.WriteLine("Fixes selftest: " + (_fails == 0 ? "ok" : _fails + " failures"));
             return _fails;
@@ -183,6 +183,10 @@ function getSessionGameState() {
     return yield getJson(`${sessionsRestUrl}GetGameState`);
   });
 }
+function exitGame() {
+  new RaceOSProxyService().endSession();
+  return postJson(`${navigationRestUrl}action/NAV_EXIT`, null);
+}
 ";
         const string LmuSharedFixture = @"const restServiceUrl = ""/rest/"";
 const optionsRestUrl = `${restServiceUrl}options/`;
@@ -231,6 +235,25 @@ export { restServiceUrl as m, getSettings as O, hooks as h };
             var info = irt.Describe();
             Check(info == "Sample Park|5790|17|Hard,Wet|0:Practice,1:Race|1:Max Verstappen/1/GT3/BMW/NL/5123/A 4.99", "Timing board: iRacing session info parse (" + info + ")");
 
+            // relative gaps from time into the lap: a car 100 m ahead in a slow part reads more seconds than 100 m on a straight
+            {
+                var rb = new TimingBoard { TrackLen = 1000 };
+                var rme = new TimingCar { IsPlayer = true, LapDist = 100, EstLap = 100, TimeIntoLap = 20 };
+                var slow = new TimingCar { LapDist = 200, EstLap = 100, TimeIntoLap = 35 };            // 15 s ahead on the clock
+                var wrap = new TimingCar { LapDist = 950, EstLap = 110, TimeIntoLap = 104.5 };          // just behind, over the line
+                var plain = new TimingCar { LapDist = 200, EstLap = 100 };                                // no time: by distance
+                rb.Cars.Add(rme); rb.Cars.Add(slow); rb.Cars.Add(wrap); rb.Cars.Add(plain); rb.Player = rme;
+                rme.TimeIntoLap = 20; plain.TimeIntoLap = double.NaN;
+                Check(Math.Abs(rb.RelGap(slow) - 15) < 1e-6, "Timing board: relative uses time into the lap (" + rb.RelGap(slow) + ")");
+                Check(Math.Abs(rb.RelGap(wrap) - (104.5 / 110 - 1.2) * 100) < 1e-6, "Timing board: relative wraps over the line (" + rb.RelGap(wrap) + ")");
+                Check(Math.Abs(rb.RelGap(plain) - 10) < 1e-6, "Timing board: relative falls back to distance (" + rb.RelGap(plain) + ")");
+                var map = new LapTrace { LengthM = 1000 };
+                for (int k = 0; k <= LapTrace.N; k++) map.T[k] = 100.0 * k / LapTrace.N;
+                TimingBoard.SetTimeMap(map);
+                Check(TimingBoard.TimeMap(1010) == map && TimingBoard.TimeMap(1100) == null, "Timing board: reference time map only for the same track length");
+                TimingBoard.SetTimeMap(null);
+            }
+
             // standings rows: the top of the class, the cars around you, then more until the minimum
             var w = TimingWidget.Standings();
             w.TopInClass = 3; w.AroundPlayer = 2; w.MinInClass = 10;
@@ -264,6 +287,9 @@ export { restServiceUrl as m, getSettings as O, hooks as h };
             Check(r.Resolve("GET", "/rest/options/settings") == "http://127.0.0.1:6397/rest/options/settings", "LMU session: the settings helper from the shared module");
             Check(r.Resolve("GET", "/rest/race/track") == "http://127.0.0.1:6397/rest/race/track", "LMU session: the track catalog uses the selection's route");
             Check(r.Resolve("POST", "/navigation/action/NAV_TO_MAIN_MENU") == "http://127.0.0.1:6397/navigation/action/NAV_TO_MAIN_MENU", "LMU session: navigation routes");
+            Check(r.Has("/navigation/action/NAV_EXIT") && r.Resolve("POST", "/navigation/action/NAV_EXIT") == "http://127.0.0.1:6397/navigation/action/NAV_EXIT", "LMU session: the menu's Quit route (for restarting without anti-cheat)");
+            var noQuit = LmuApiRoutes.Parse(LmuMenuFixture.Replace("function exitGame()", "function exitGameLater()"), 6398, LmuSharedFixture);
+            Check(!noQuit.Has("/navigation/action/NAV_EXIT") && noQuit.Has("/rest/sessions/SaveLoad/loadGame"), "LMU session: a menu without Quit still sets up sessions (restart is just unavailable)");
             Func<string, string, bool> refuses = (src, shared) => { try { LmuApiRoutes.Parse(src, 6397, shared); return false; } catch (LmuSessionRefused) { return true; } };
             Check(refuses(LmuMenuFixture.Replace("SessionPresets/applyPreset`, preset", "SessionPresets/applyPreset`, { preset }"), LmuSharedFixture), "LMU session: a changed payload refuses");
             Check(refuses(LmuMenuFixture + "function getSessionAmounts() { return getJson(`/x`); }", LmuSharedFixture), "LMU session: a doubled helper refuses");
@@ -279,6 +305,7 @@ export { restServiceUrl as m, getSettings as O, hooks as h };
                 {
                     var live = LmuApiRoutes.LoadInstalled();
                     Check(live.Resolve("POST", "/rest/sessions/SaveLoad/loadGame").EndsWith("/rest/sessions/SaveLoad/loadGame"), "LMU session: the installed menu's routes");
+                    Check(live.Has("/navigation/action/NAV_EXIT") && live.Resolve("POST", "/navigation/action/NAV_EXIT").EndsWith("/navigation/action/NAV_EXIT"), "LMU session: the installed menu's Quit route");
                 }
                 catch (LmuSessionRefused e) { Check(false, "LMU session: the installed menu: " + e.Message); }
             }
@@ -303,9 +330,78 @@ export { restServiceUrl as m, getSettings as O, hooks as h };
             Check(LmuSession.Same(LmuSession.At(LmuSession.At(two, "Player"), "Game Options"), new Dictionary<string, object> { { "Opponents", 2 }, { "Race Length", 0.0138888888888889 } }), "LMU session: Opponents set, other options kept");
             Check(LmuSession.Same(p, preset()), "LMU session: the preset read from LMU isn't changed");
             Check(((object[])LmuSession.At(LmuSession.LaunchPreset(preset(), setup(0)), "Grid")).Length == 0, "LMU session: no AI loads the player alone");
-            bool refused = false; try { LmuSession.LaunchPreset(preset(), setup(4)); } catch (LmuSessionRefused) { refused = true; }
-            Check(refused, "LMU session: more AI than the grid has refuses");
+            var four = LmuSession.LaunchPreset(preset(), setup(4));
+            Check(((object[])LmuSession.At(four, "Grid")).Length == 4 && LmuSession.Same(LmuSession.At(LmuSession.At(LmuSession.At(four, "Player"), "Game Options"), "Opponents"), 3), "LMU session: more AI than the grid has loads what there is");
+            bool refused = false; var empty = preset(); empty["Grid"] = new object[] { "ME" };
+            try { LmuSession.LaunchPreset(empty, setup(4)); } catch (LmuSessionRefused) { refused = true; }
+            Check(refused, "LMU session: AI asked for and none there refuses");
+            Func<string, string, string, bool, object> car = (id, tree, desc, owned) => new Dictionary<string, object> { { "id", id }, { "fullPathTree", tree }, { "desc", desc }, { "isOwned", owned } };
+            var cars = new[] { car("ELMS51", "ELMS 2025, GT3, Ferrari", "AF Corse 2025 #51:ELMS", true), car("OLD", "WEC 2024, GT3, BMW", "WRT 2024 #31:LM", true), car("NEW", "ELMS 2026, GT3, Ferrari", "AF Corse 2026 #51:ELMS", true),
+                car("ME", "WEC 2026, GT3, BMW", "WRT 2026 #32:LM", true), car("ME2", "WEC 2026, GT3, BMW", "WRT 2026 #32:WEC", true), car("M69", "WEC 2026, GT3, BMW", "WRT 2026 #69:LM", true),
+                car("M69B", "WEC 2026, GT3, BMW", "WRT 2026 #69:Spa", true), car("HY", "WEC 2026, Hypercar, BMW", "WRT 2026 #20:LM", true), car("NO", "WEC 2026, GT3, Audi", "X 2026 #1:LM", false) };
+            Check(string.Join(",", LmuSession.TopUp(new object[] { "Elms51" }, cars, new List<string> { "GT3" }, "ME")) == "Elms51,M69,NEW,OLD", "LMU session: a short grid is topped up, the player's season first, each car once");
+            var sentOne = new Dictionary<string, object> { { "Grid", new object[] { "23_Unit9F" } }, { "Player", new Dictionary<string, object> { { "Laps", 5 } } } };
+            var backOne = new Dictionary<string, object> { { "Grid", new object[] { "23_UNIT9F" } }, { "Player", new Dictionary<string, object> { { "Laps", 5.0 } } } };
+            Check(LmuSession.PresetDifference(backOne, sentOne) == null, "LMU session: car ids given back in capitals are the same cars");
+            backOne["Player"] = new Dictionary<string, object> { { "Laps", 6 } };
+            Check(LmuSession.PresetDifference(backOne, sentOne) == "Player > Laps", "LMU session: a real difference is named");
+            backOne["Grid"] = new object[] { "OTHER" };
+            Check(LmuSession.PresetDifference(backOne, sentOne) == "Grid", "LMU session: another car in the grid is a difference");
+            LmuSessionFiles();
             Check(LmuSession.Same(20, 20.0m) && !LmuSession.Same("20", 20) && !LmuSession.Same(new object[] { 1 }, new object[] { 1, 2 }), "LMU session: setups compare numbers by value");
+        }
+
+        /// The form works without LMU: lists, setup and plan survive a save; LMU's start screen is seen passed in a new log only.
+        static void LmuSessionFiles()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "GhostCoachLmu_" + DateTime.Now.Ticks), log = Path.Combine(dir, "Log");
+            Directory.CreateDirectory(log);
+            try
+            {
+                Check(LmuSessionStore.Load(dir) == null && LmuSessionStore.LoadPlan(dir) == null, "LMU session files: nothing remembered yet");
+                Func<object, Dictionary<string, object>> cur = v => new Dictionary<string, object> { { "currentValue", v }, { "minValue", 0 } };
+                var s = new LmuSessionState
+                {
+                    Read = new DateTime(2026, 12, 15, 20, 0, 0),
+                    Cars = new object[] { new Dictionary<string, object> { { "id", "ME" }, { "desc", "Team #1" }, { "fullPathTree", "2026, GT3, BMW" }, { "isOwned", true }, { "big", "x" } } },
+                    Tracks = new object[] { new Dictionary<string, object> { { "id", "SPA" }, { "owned", true }, { "displayProperties", new Dictionary<string, object> { { "name", "Spa" } } } } },
+                    Setup = new Dictionary<string, object>
+                    {
+                        { "selection", new Dictionary<string, object> { { "selectedCar", new Dictionary<string, object> { { "id", "ME" } } }, { "trackInfo", new Dictionary<string, object> { { "id", "SPA" } } }, { "fullGrid", true }, { "classesSelection", new object[] { "GT3" } } } },
+                        { "settings", new Dictionary<string, object> { { LmuSession.PracticeLength, cur(60) }, { LmuSession.StartKey, cur(754) }, { LmuSession.WeatherKey, cur(4) }, { LmuSession.OpponentsKey, cur(14) }, { LmuSession.StrengthKey, cur(97) } } },
+                        { "amounts", new Dictionary<string, object> { { "PRACTICE", 1 }, { "RACE", 1 } } },
+                    },
+                };
+                LmuSessionStore.Save(dir, s);
+                var b = LmuSessionStore.Load(dir);
+                Check(b != null && b.Remembered && b.Menu != null && LmuSession.Owned(b.Cars[0], "isOwned") && LmuSession.CarParts(b.Cars[0])[1] == "GT3", "LMU session files: the lists come back");
+                var plan = LmuSession.PlanOf(s);
+                Check(b != null && LmuSession.Changes(plan, b).Count == 0, "LMU session files: the setup comes back");
+                plan.Opponents = 20; plan.StartTime = -3;
+                LmuSessionStore.SavePlan(dir, plan);
+                var p = LmuSessionStore.LoadPlan(dir);
+                Check(p != null && string.Join(",", LmuSession.Changes(p, b)) == "start time,AI opponents", "LMU session files: the form comes back with what was changed");
+                File.WriteAllText(Path.Combine(dir, "lmu_session_lists.json"), "{ broken");
+                Check(LmuSessionStore.Load(dir) == null, "LMU session files: a damaged file counts as none");
+
+                string home = "URL: https://raceos.gg/api/v1/subscription with status 404\n";
+                File.WriteAllText(Path.Combine(log, "trace.txt"), "LogGUID={AAAA-1}\n" + home);
+                File.WriteAllText(Path.Combine(log, "trace_1.txt"), "LogGUID={AAAA-1}\n" + home);
+                var w = new LmuStartScreen(log);
+                Check(!w.Passed(), "LMU start screen: the last run's log doesn't count");
+                using (var open = new FileStream(Path.Combine(log, "trace_2.txt"), FileMode.Create, FileAccess.Write, FileShare.Read))
+                {
+                    var one = System.Text.Encoding.UTF8.GetBytes("LogGUID={BBBB-2}\nstarting\n"); open.Write(one, 0, one.Length); open.Flush();
+                    Check(!w.Passed(), "LMU start screen: not passed while LMU is still showing it");
+                    var two = System.Text.Encoding.UTF8.GetBytes(home); open.Write(two, 0, two.Length); open.Flush();
+                    Check(w.Passed(), "LMU start screen: passed once the home page opens (log still open in LMU)");
+                }
+                File.Delete(Path.Combine(log, "trace_2.txt"));
+                File.WriteAllText(Path.Combine(log, "trace.txt"), "LogGUID={BBBB-2}\n" + home);
+                Check(w.Passed(), "LMU start screen: a replaced trace.txt counts too");
+            }
+            catch (Exception e) { Check(false, "LMU session files: " + e.Message); }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
         }
 
         /// The LMU reset moves the whole car as one rigid piece: offsets between bodies keep their length and turn with the car.
@@ -529,6 +625,50 @@ export { restServiceUrl as m, getSettings as O, hooks as h };
             Check(s.LastLapClean && Math.Abs(s.LastLap - l1) < 0.1, "tourist lap counted from the game's timer, pits before it don't spoil it: " + s.LastLap.ToString("0.00", CultureInfo.InvariantCulture) + " vs " + l1.ToString("0.00", CultureInfo.InvariantCulture));
             run(50);
             Check(Math.Abs(st.State.AllBestLap - l1) < 0.2, "tourist best lap kept");
+        }
+
+        /// Race lap 1 from a grid past the start line (LMU at Spa): the green flag starts the lap, so lap 1 is recorded
+        /// (kept apart from the clean laps, never counted). A grid behind the line still starts lap 1 at the line.
+        static void RaceStartLap(string root)
+        {
+            var coaches = new Dictionary<string, Coach>();
+            Func<string, string, double, List<LapRecord>> race = (sim, dir, gridPct) =>
+            {
+                var coach = new Coach(Path.Combine(root, "racestart_" + sim));
+                coaches[sim] = coach;
+                coach.Log = x => { };
+                var recs = new List<LapRecord>(); coach.LapCompleted += r => recs.Add(r);
+                double L = 7000, v = 50, T = 100, pct = gridPct; int laps = 0;
+                string yaml = Sims.Yaml(sim, dir, "Start Track", "", L, 2, "Race", "Race", 25, 15, "start car", "Start Car", "Me", 100);
+                int pre = sim == Sims.Lmu ? 4 : sim == Sims.Ams2 ? 1 : 3, go = sim == Sims.Lmu ? 5 : sim == Sims.Ams2 ? 2 : 4;
+                for (int i = 0; i < 150; i++, T += 0.02)     // on the grid, counting down
+                    coach.Process(new Frame { Connected = true, OnTrack = true, Pct = pct, SessionTime = T, Surface = 3, SessionNum = 2, SessionState = pre, Yaml = i == 0 ? yaml : null });
+                for (int i = 0; i < 400000 && laps < 3; i++, T += 0.02)
+                {
+                    pct += v * 0.02 / L;
+                    if (pct >= 1) { pct -= 1; laps++; }
+                    coach.Process(new Frame { Connected = true, OnTrack = true, Pct = pct, SessionTime = T, Speed = v, Thr = 1, Surface = 3, SessionNum = 2, SessionState = go, LapCompleted = laps });
+                }
+                return recs;
+            };
+            // LMU, grid 3 % past the line: lap 1 runs from the green to the line, 97 % of a lap
+            var lmu = race(Sims.Lmu, "start track", 0.03);
+            double l1 = 0.97 * 7000 / 50;
+            Check(lmu.Count >= 2 && !lmu[0].Valid && Math.Abs(lmu[0].LapTime - l1) < 0.2 && lmu[0].Reason.Contains("race start") && lmu[1].Valid,
+                  "LMU race lap 1 from a grid past the line is recorded from the green, not counted: " + string.Join(", ", lmu.Select(r => r.LapTime.ToString("0.00", CultureInfo.InvariantCulture) + (r.Valid ? "" : " x"))));
+            string hdir = coaches[Sims.Lmu].History != null ? coaches[Sims.Lmu].History.Dir : root;
+            Check(Directory.Exists(Path.Combine(hdir, "startlaps")) && Directory.GetFiles(Path.Combine(hdir, "startlaps"), "*.csv").Length == 1,
+                  "race start lap saved for the Telemetry page");
+            // (laps are named by the second they finish, so this fast test's clean laps share one file: look for lap 1's time)
+            Check(Directory.GetFiles(Path.Combine(hdir, "laps"), "*.csv").All(f => Math.Abs(double.Parse(File.ReadLines(f).First().Split(',')[2], CultureInfo.InvariantCulture) - lmu[0].LapTime) > 1)
+                  && coaches[Sims.Lmu].Ref != null && Math.Abs(coaches[Sims.Lmu].Ref.LapTime - 140) < 0.2, "race start lap kept out of the clean laps and the reference");
+            // AMS2 too
+            var ams = race(Sims.Ams2, "start track", 0.03);
+            Check(ams.Count >= 2 && !ams[0].Valid && Math.Abs(ams[0].LapTime - l1) < 0.2, "AMS2 race lap 1 recorded from the green");
+            // iRacing grid behind the line: lap 1 starts at the line as before (no extra short lap)
+            var ir = race(Sims.IRacing, "behind track", 0.98);
+            Check(ir.Count >= 2 && ir.All(r => Math.Abs(r.LapTime - 140) < 0.2) && ir.All(r => r.Valid), "grid behind the line: lap 1 starts at the line and counts as before: " +
+                  string.Join(", ", ir.Select(r => r.LapTime.ToString("0.00", CultureInfo.InvariantCulture) + (r.Valid ? "" : " x " + r.Reason))));
         }
 
         /// LMU's lap position comes from 5 Hz scoring with estimates in between, so it snaps forward 30-80 m now and then.

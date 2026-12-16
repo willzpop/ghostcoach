@@ -385,6 +385,7 @@ namespace GhostCoach
         public readonly FuelCalc Fuel;
         public readonly Reminders Reminders;
         public readonly TyreCoach Tyres;
+        public readonly SetupLive SetupLive = new SetupLive();     // setup builder: stints collected live (sims without telemetry files)
         public readonly SectorTimer Sectors;
 
         /// Current session kind (Test / Practice / Qualify / Race); Test until a session is seen.
@@ -434,9 +435,11 @@ namespace GhostCoach
             Sectors = new SectorTimer();
             Sectors.Log = Log;
             Coach.TyresCold = () => Tyres.IsCold;
+            SetupLab.Log = Log; SetupLive.Log = Log;
             Coach.LapCompleted += r =>
             {
                 if (Coach.Ref != null && Coach.Ref.Source == "own" && r.Valid && Math.Abs(Coach.Ref.LapTime - r.LapTime) < 0.002) _refWet = Coach.LiveCond.IsWet;
+                SetupLive.OnLap(r);
                 var tr = Tyres.EndLap(r.LapTime);
                 if (tr != null) Log(tr.Short + (tr.Tips.Count > 0 ? ". " + tr.Tips[0] : ""));
                 OnInsights();
@@ -454,6 +457,17 @@ namespace GhostCoach
         {
             IRacingSectors.Log = Log;
             IRacingSectors.ScanTelemetryOnce();     // iRacing's sector lines, used for sector timing in the other sims too
+            // setup builder: keep learning from iRacing telemetry files as they appear (a few per minute, never while driving)
+            if (!Cfg.ReadOnly)
+                new Thread(() =>
+                {
+                    Thread.Sleep(15000);
+                    while (!_stop)
+                    {
+                        try { if (!_onTrack) SetupLab.SyncIbt(null, 4); } catch (Exception ex) { Log("Setup builder: " + ex.Message); }
+                        for (int i = 0; i < 60 && !_stop; i++) Thread.Sleep(1000);
+                    }
+                }) { IsBackground = true, Name = "setup-learning" }.Start();
             _thread = new Thread(Loop) { IsBackground = true, Name = "telemetry" };
             _thread.Start();
         }
@@ -473,6 +487,7 @@ namespace GhostCoach
                         Coach.Process(f);
                         Sectors.Process(f, Coach.Ctx);
                         Tyres.Process(f);
+                        if (!Cfg.ReadOnly) SetupLive.Process(f, Coach.Ctx);
                         Fuel.Process(f, Coach.Ctx, Coach.LiveCond);
                         Reminders.Process(f, Coach.Ctx, Fuel.State, FeatureOn);
                         if (f.FieldLaps != null) SaveFieldLaps(f.FieldLaps);
@@ -581,7 +596,7 @@ namespace GhostCoach
                 Log(Coach.Ref != null && Coach.Ref.Source != "own"
                     ? "No Garage 61 token set: using your saved reference laps."
                     : "No Garage 61 token set: using your own best lap. Tip: 'Load reference CSVs…' accepts several Garage 61 downloads to build a group.");
-                if (manual) SetG61("No Garage 61 token yet. Add one on the Settings page.", false);
+                if (manual) SetG61("No Garage 61 token yet. Add one on the iRacing page.", false);
                 return;
             }
             if (_g61NeedsPro && !manual) return;     // already told: the plan has no API telemetry
@@ -1001,7 +1016,7 @@ namespace GhostCoach
                 {
                     if (c.Source == "g61")
                     {
-                        if (g == null) { Log("Add a Garage 61 token in Settings to download " + c.Driver + "'s lap."); continue; }
+                        if (g == null) { Log("Add a Garage 61 token on the iRacing page to download " + c.Driver + "'s lap."); continue; }
                         string p = Path.Combine(dir, Safe(c.LapId) + ".csv");
                         if (!File.Exists(p)) File.WriteAllText(p, await g.DownloadCsv(c.LapId));
                         RefLibrary.SaveMeta(p, c);
@@ -1170,6 +1185,7 @@ namespace GhostCoach
             if (args.Length > 2 && args[0] == "--render-ui") return SelfTest.RenderUi(args);
             if (args.Length > 1 && args[0] == "--lmu-duckdb") return SelfTest.LmuDuckDbCheck(args);
             if (args.Length > 1 && args[0] == "--setup-check") return SelfTest.SetupCheck(args);
+            if (args.Length > 0 && args[0] == "--setuplab") return SetupLabCli.Run(args);
             if (args.Length > 1 && args[0] == "--ac-tc")
             {
                 SelfTest.Attach();

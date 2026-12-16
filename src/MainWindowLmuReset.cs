@@ -34,9 +34,11 @@ namespace GhostCoach
             if (!LmuResetReady) return;
             if ((DateTime.UtcNow - _lmuCheck).TotalSeconds < 2) return;
             _lmuCheck = DateTime.UtcNow;
-            bool want = _cfg.GameOn(Sims.Lmu) && LmuReset.GameRunning() && !LmuReset.AntiCheatRunning();
+            bool running = LmuReset.GameRunning(), eac = LmuReset.AntiCheatRunning();
+            bool want = _cfg.GameOn(Sims.Lmu) && running && !eac;
             if (want != _lmuKeysOn) LmuKeys(want);
             if (_lmuStatus != null && !_lmuBusy && !want) _lmuStatus.Text = LmuStatusText();
+            LsMode(running, eac);   // the Practice session card's launch button and line
         }
 
         void LmuKeys(bool on)
@@ -81,11 +83,12 @@ namespace GhostCoach
                 "That's only possible with LMU started without Easy Anti-Cheat, so offline Practice only: start LMU with the button below. " +
                 "If anti-cheat is running anywhere, it stays off and touches nothing.");
             var r1 = Row();
+            // the same start (or restart) as the Practice session card above, which shows its progress and reads the setup
             r1.Children.Add(Btn("Start LMU offline (no anti-cheat)", () =>
             {
-                string e = LmuReset.StartOffline();
-                _ctl.Log(e ?? "Starting LMU without anti-cheat: offline modes only. Online races need LMU started from Steam as usual.");
-                if (_lmuStatus != null) _lmuStatus.Text = e ?? "Starting LMU...";
+                bool was = _lsBusy;
+                LsLaunch();
+                if (_lmuStatus != null && !was && _lsBusy) _lmuStatus.Text = "Starting LMU without anti-cheat: its progress shows under Practice session above.";
             }, true));
             Body(c).Children.Add(r1);
             var steps = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 4), Foreground = BodyTextB,

@@ -75,7 +75,7 @@ namespace GhostCoach
                 return "Garage 61 is limiting how often apps can ask for data. Try again in about " + (secs < 90 ? secs + " seconds" : Math.Ceiling(secs / 60.0) + " minutes") + ".";
             }
             if (m.Contains("forbidden_lap")) return "That driver doesn't share this lap with you on Garage 61.";
-            if (m.Contains("-> 401")) return "Garage 61 didn't accept the token. Create a new one on garage61.net/developer and paste it on the Settings page.";
+            if (m.Contains("-> 401")) return "Garage 61 didn't accept the token. Create a new one on garage61.net/developer and paste it on the iRacing page.";
             if (m.Contains("-> 403")) return "Garage 61 refused the request (no permission for this data).";
             if (e is TaskCanceledException) return "Garage 61 didn't answer in time. Check your connection and try again.";
             return "Garage 61: " + m;

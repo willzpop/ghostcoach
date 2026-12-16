@@ -84,10 +84,10 @@ namespace GhostCoach
             Body(files).Children.Add(_filesList);
 
             var note = Card("Good to know", null);
-            Body(note).Children.Add(Bullet("iRacing's .sto setup files are encrypted, so GhostCoach can't open or write them. It reads the loaded setup from iRacing instead, and suggests changes you make in the garage."));
+            Body(note).Children.Add(Bullet("iRacing's .sto setup files are encrypted, so GhostCoach can't open or write them. It reads the setup from iRacing and from your telemetry files instead, and the changes are ones you make in the garage."));
             Body(note).Children.Add(Bullet("Change one thing at a time, drive 3 to 5 laps, and compare on the Telemetry page."));
             Body(note).Children.Add(Bullet("Suggestions are general GT-car guidance. Which direction is 'softer' for a setting can differ per car, so check the garage tooltip."));
-            return new UIElement[] { loaded, sug, hist, files, note };
+            return new UIElement[] { BuildSetupLabCard(), loaded, sug, hist, files, note };
         }
 
         void ShowLoadedSetup()
@@ -453,7 +453,7 @@ namespace GhostCoach
 
         async void SearchCandidates()
         {
-            if (string.IsNullOrEmpty(_cfg.Token)) { _candInfo.Text = "Add your Garage 61 token on the Settings page to search all laps. Laps already on this PC are listed below."; return; }
+            if (string.IsNullOrEmpty(_cfg.Token)) { _candInfo.Text = "Add your Garage 61 token on the iRacing page to search all laps. Laps already on this PC are listed below."; return; }
             _candInfo.Text = "Searching Garage 61...";
             try
             {

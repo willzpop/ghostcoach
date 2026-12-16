@@ -355,6 +355,7 @@ namespace GhostCoach
             bool race = s.mSessionState == 5;
             f.SessionLapsRemain = race && s.mLapsInEvent > 0 && s.mSessionDuration <= 0 ? Math.Max(0, (int)s.mLapsInEvent - (int)me.mLapsCompleted) : 32767;
             f.SessionNum = (int)s.mSessionState;
+            f.SessionState = (int)s.mRaceState;     // 1 not started, 2 racing: the race start (see Sims.Green)
             f.Cond.TrackTempC = s.mTrackTemperature != 0 ? s.mTrackTemperature : double.NaN;
             f.Cond.AirTempC = s.mAmbientTemperature != 0 ? s.mAmbientTemperature : double.NaN;
             // AMS2 shares rain, not track wetness: rain is used as the wetness
